@@ -1,0 +1,20 @@
+[package]
+name = "yadgar-heat"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+description = "heat: the nightly memory heat decay, a loop in its own Deployment (ADR-1720, ADR-1722)."
+repository = "https://github.com/yadgarhq/heat"
+
+# NO DEPENDENCIES YET. This is the repository skeleton only: the scaffolding
+# copied from yadgarhq/task, without its code and its store client. The proto
+# client arrives in stage H0 and the boot and health code in stage H1
+# (plans/the-background-modules.md in yadgarhq/docs).
+[dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
