@@ -1,0 +1,17 @@
+# What this module vendors from yadgarhq/proto (D70). `make proto` exports these
+# packages at the tag in PROTO_VERSION; CI runs the same export and fails on any
+# difference.
+#
+# heat is a CLIENT of `MemoryService` (memory's logic tier) and of nothing else
+# (stage H0, plans/the-background-modules.md in yadgarhq/docs). It calls
+# `AdjustHeat` (memory M13) and `ListHeatTargets` (memory M25, OR3 (a)). Only
+# `memory` calls `memory-db` (ADR-0610, ADR-0613), so heat lists no store
+# package here.
+#
+# THE IMPORT CLOSURE STILL BRINGS TWO MORE FILES. `memoryapi.proto` imports
+# `yadgar/tag/v1` (`ResolvedTag`, `Tag`) and `yadgar/memory/v1` (`Memory`,
+# `MemorySummary`), and `buf export` copies whole files, so both land in proto/.
+# build.rs compiles them for their messages only: no client and no server is
+# generated from them.
+yadgar/memoryapi/v1
+yadgar/common/v1
