@@ -22,6 +22,7 @@ pub mod job;
 pub mod knobs;
 pub mod lease;
 pub mod metrics;
+pub mod pacing;
 pub mod rotate;
 pub mod schedule;
 pub mod serve;

@@ -47,6 +47,7 @@ use crate::messages::yadgar::memoryapi::v1::{
     AdjustHeatRequest, HeatTarget, ListHeatTargetsRequest, ListHeatTargetsResponse,
 };
 use crate::metrics::{Metrics, Outcome, Skip};
+use crate::pacing::Pacer;
 use crate::schedule::{self, unix_seconds, Clock, UtcDate};
 
 /// The knobs the pass uses, read and checked at boot (H1).
@@ -80,8 +81,10 @@ impl Settings {
 /// What one tick did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
-    /// Another replica holds the lease, or the store could not answer.
+    /// Another replica holds the lease; the store answered.
     NotHolder,
+    /// The lease store did not answer, so this replica holds nothing.
+    StoreDown,
     /// This replica holds the lease and no pass is due.
     NotDue,
     /// This replica ran a pass, which ended so.
@@ -147,7 +150,8 @@ impl<L: Lease, C: Clock> Job<L, C> {
     /// Tick for ever: the binary's loop. The holder waits [`schedule::TICK`]
     /// between ticks; a replica that does not hold the lease waits only
     /// [`schedule::ACQUIRE_RETRY`], so it takes a released or lapsed lease
-    /// within seconds (stage H3).
+    /// within seconds (stage H3). When heat-db does not answer, the wait
+    /// doubles up to [`schedule::TICK`] ([`crate::pacing`], #1272).
     ///
     /// **THE HANDLES ARE REGISTERED AGAIN BEFORE EACH TICK**, against the
     /// global recorder. The binary installs its exporter after it spawns this
@@ -156,17 +160,21 @@ impl<L: Lease, C: Clock> Job<L, C> {
     /// tick costs nothing at one tick in 20 s. The tests call [`Job::tick`]
     /// and keep their own recorder's handles.
     pub async fn run(mut self) {
+        let mut pacer = Pacer::new();
         loop {
             self.metrics = Metrics::register();
-            // After a pass that ended `ok`, the last renew can be up to half
-            // of `LEASE_SECONDS` and one call old, so the next tick, which
-            // extends the lease, comes soon too. A failed pass keeps `TICK`,
-            // so it is not retried any faster (#1269 item 2).
-            let pause = match self.tick().await {
-                Tick::NotHolder | Tick::Ran(Outcome::Ok) => schedule::ACQUIRE_RETRY,
-                Tick::NotDue | Tick::Ran(_) => schedule::TICK,
-            };
-            tokio::time::sleep(pause).await;
+            // The pacer holds the cadence rules (see `pacing`): after a pass
+            // that ended `ok` the next tick comes soon, a failed pass keeps
+            // `TICK` (#1269 item 2), and a failing store backs off (#1272).
+            let tick = self.tick().await;
+            let pause = pacer.after(tick);
+            if pause.warn {
+                tracing::warn!(
+                    retry_in_seconds = pause.delay.as_secs(),
+                    "the lease store did not answer; no pass this tick"
+                );
+            }
+            tokio::time::sleep(pause.delay).await;
         }
     }
 
@@ -175,8 +183,10 @@ impl<L: Lease, C: Clock> Job<L, C> {
         let held = match self.lease.try_acquire(self.settings.lease_ttl).await {
             Ok(held) => held,
             Err(e) => {
-                tracing::warn!(error = %e, "the lease store did not answer; no pass this tick");
-                false
+                // The loop logs the warn, rate-limited (`pacing`).
+                tracing::debug!(error = %e, "the lease store did not answer");
+                self.metrics.lease_held(false);
+                return Tick::StoreDown;
             }
         };
         self.metrics.lease_held(held);

@@ -75,7 +75,7 @@ async fn an_unreachable_lease_store_sends_nothing() {
     lease.unreachable();
     let mut a = Replica::new(&stub, lease.replica("a"), clock, 500).await;
 
-    assert_eq!(a.job.tick().await, Tick::NotHolder);
+    assert_eq!(a.job.tick().await, Tick::StoreDown);
     assert!(stub.calls().is_empty() && stub.lists().is_empty());
     let snap = a.snapshot();
     assert!(snap.has(HELD, &[]), "the gauge is set");
@@ -101,4 +101,44 @@ async fn a_page_longer_than_the_lease_renews_inside_the_page() {
     assert_eq!(a.job.tick().await, Tick::Ran(Outcome::Ok));
     assert_eq!(stub.calls().len(), 1_000, "both pages are sent");
     assert_eq!(lease.holder().as_deref(), Some("a"), "the holder keeps it");
+}
+
+/// #1272 item 4 (ADR-1804), THROUGH `Job::run`: while heat-db does not
+/// answer, the loop waits 2, 4, 8, 16, then 20 s. On tokio's paused clock,
+/// 31 s of `run` make attempts at 0, 2, 6, 14 and 30 s: 5. A loop that skips
+/// the pacer and keeps the 2 s retry makes 16; one that always waits `TICK`
+/// makes 2.
+#[tokio::test]
+async fn run_backs_off_while_the_lease_store_does_not_answer() {
+    let stub = Stub::start(10).await;
+    let clock = TestClock::on_d_at(3);
+    let lease = LeaseStore::new(clock.clone());
+    lease.unreachable();
+    let a = Replica::new(&stub, lease.replica("a"), clock, 500).await;
+
+    tokio::time::pause();
+    let ran = tokio::time::timeout(Duration::from_secs(31), a.job.run()).await;
+    assert!(ran.is_err(), "run never returns");
+    assert_eq!(lease.attempts(), 5, "attempts at 0, 2, 6, 14 and 30 s");
+}
+
+/// #1272 item 4, THROUGH `Job::run`: a healthy heat-db that answers "another
+/// replica holds the lease" keeps the 2 s cadence, so a takeover stays fast:
+/// 31 s of `run` make attempts at 0, 2, ... 30 s: 16.
+#[tokio::test]
+async fn run_keeps_the_fast_cadence_while_another_replica_holds_the_lease() {
+    let stub = Stub::start(10).await;
+    // Before the hour, so the holder's tick takes the lease and runs no pass.
+    let clock = TestClock::on_d_at(1);
+    let lease = LeaseStore::new(clock.clone());
+    let mut b = Replica::new(&stub, lease.replica("b"), clock.clone(), 500).await;
+    assert_eq!(b.job.tick().await, Tick::NotDue);
+    let a = Replica::new(&stub, lease.replica("a"), clock, 500).await;
+    let before = lease.attempts();
+
+    tokio::time::pause();
+    let ran = tokio::time::timeout(Duration::from_secs(31), a.job.run()).await;
+    assert!(ran.is_err(), "run never returns");
+    assert_eq!(lease.attempts() - before, 16, "attempts every 2 s");
+    assert_eq!(lease.holder().as_deref(), Some("b"));
 }

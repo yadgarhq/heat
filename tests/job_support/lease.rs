@@ -19,6 +19,7 @@ struct Row {
     renewals: usize,
     refuse_renew_after: Option<usize>,
     unreachable: bool,
+    attempts: usize,
 }
 
 /// The shared lease row.
@@ -55,6 +56,12 @@ impl LeaseStore {
         self.row.lock().unwrap().unreachable = true;
     }
 
+    /// How many `try_acquire` calls reached the row, by any replica,
+    /// answered or not.
+    pub fn attempts(&self) -> usize {
+        self.row.lock().unwrap().attempts
+    }
+
     /// The current holder, if the lease has not lapsed.
     pub fn holder(&self) -> Option<String> {
         let now = self.clock.now();
@@ -77,6 +84,7 @@ impl ReplicaLease {
     fn acquire(&self, ttl: Duration) -> Result<bool, LeaseError> {
         let now = self.store.clock.now();
         let mut row = self.store.row.lock().unwrap();
+        row.attempts += 1;
         if row.unreachable {
             return Err(LeaseError("the double is unreachable".into()));
         }
