@@ -1,0 +1,6 @@
+apiVersion: v2
+name: heat
+description: The heat module's nightly decay job — one leased pass a day through memory's AdjustHeat; no store, no gRPC clients.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

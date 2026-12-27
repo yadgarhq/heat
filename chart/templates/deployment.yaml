@@ -1,0 +1,282 @@
+{{- /*
+heat's one workload: a Deployment of two fixed replicas (plan "`heat`",
+Replicas; D68: "jobs get no HPA"). Copied from task's chart without the KEDA
+branch: `replicas` is always rendered.
+
+Integers render through `int64 | quote`, so a large value from a values file
+prints as digits, not as "1e+06" (yaadgaar 1351). `templates/render-checks.yaml`
+owns the cross-key bounds.
+*/ -}}
+{{- $memoryTls := .Values.memory.tls }}
+{{- $heatDb := .Values.heatDb }}
+{{- $heatDbTls := .Values.heatDb.tls }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Chart.Name }}
+  labels:
+    app: {{ .Chart.Name }}
+spec:
+  replicas: {{ .Values.replicaCount | int64 }}
+  {{- with .Values.rollingUpdate }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {{- toYaml . | nindent 6 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      app: {{ .Chart.Name }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Chart.Name }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+    spec:
+      serviceAccountName: {{ .Chart.Name }}
+      # OR2 (a): heat never calls the Kubernetes API, so no token is mounted.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.terminationGracePeriodSeconds }}
+      terminationGracePeriodSeconds: {{ . | int64 }}
+      {{- end }}
+      {{- if .Values.topologySpread.enabled }}
+      topologySpreadConstraints:
+        - maxSkew: {{ .Values.topologySpread.maxSkew | int64 }}
+          topologyKey: {{ .Values.topologySpread.topologyKey }}
+          whenUnsatisfiable: {{ .Values.topologySpread.whenUnsatisfiable }}
+          labelSelector:
+            matchLabels:
+              app: {{ .Chart.Name }}
+      {{- end }}
+      containers:
+        - name: {{ .Chart.Name }}
+          image: "{{ .Values.image.repository }}{{ if .Values.image.digest }}@{{ .Values.image.digest }}{{ else }}:{{ .Values.image.tag }}{{ end }}"
+          imagePullPolicy: Always
+          ports:
+            # gRPC health only; heat serves no other verb.
+            - name: grpc
+              containerPort: 50052
+            - name: metrics
+              containerPort: 9090
+          env:
+            # heat's own knobs (plan "Knobs").
+            - name: MEMORY_HOST
+              value: {{ .Values.memory.host | quote }}
+            - name: MEMORY_PORT
+              value: {{ .Values.memory.port | int64 | quote }}
+            - name: MEMORY_REQUEST_TIMEOUT_SECONDS
+              value: {{ .Values.memory.requestTimeoutSeconds | int64 | quote }}
+            - name: DECAY_FACTOR
+              value: {{ required "decay.factor has no default (OR7 (a), ADR-1842): set it, for example 0.988, the estate's value" (dig "factor" nil (.Values.decay | default dict)) | toString | quote }}
+            - name: SCHEDULE_HOUR_UTC
+              value: {{ .Values.schedule.hourUtc | int64 | quote }}
+            - name: BATCH_SIZE
+              value: {{ .Values.batch.size | int64 | quote }}
+            - name: LEASE_SECONDS
+              value: {{ .Values.lease.ttlSeconds | int64 | quote }}
+            # The lease store, heat-db (OR2 (a); H3). With "0" the binary reads
+            # no other HEAT_DB_* variable, so none is rendered.
+            - name: HEAT_DB_ENABLED
+              value: {{ ternary "1" "0" $heatDb.enabled | quote }}
+            {{- if $heatDb.enabled }}
+            - name: HEAT_DB_HOST
+              value: {{ $heatDb.host | quote }}
+            - name: HEAT_DB_PORT
+              value: {{ $heatDb.port | int64 | quote }}
+            - name: HEAT_DB_REQUEST_TIMEOUT_SECONDS
+              value: {{ $heatDb.requestTimeoutSeconds | int64 | quote }}
+            # The lease holder's name is the pod's: unique per replica, 1-63
+            # bytes, never logged (#1247).
+            - name: HEAT_DB_HOLDER
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: HEAT_DB_TLS_ENABLED
+              value: {{ ternary "1" "0" $heatDbTls.enabled | quote }}
+            {{- if $heatDbTls.enabled }}
+            - name: HEAT_DB_TLS_CA_FILE
+              value: /var/run/config/heat-db-ca/ca.pem
+            {{- end }}
+            {{- if and $heatDbTls.enabled $heatDbTls.clientCertSecret }}
+            - name: HEAT_DB_TLS_CLIENT_CERT_FILE
+              value: /var/run/secrets/heat-db-client-cert/client.crt
+            - name: HEAT_DB_TLS_CLIENT_KEY_FILE
+              value: /var/run/secrets/heat-db-client-cert/client.key
+            {{- end }}
+            {{- if $heatDbTls.domain }}
+            - name: HEAT_DB_TLS_DOMAIN
+              value: {{ $heatDbTls.domain | quote }}
+            {{- end }}
+            {{- end }}
+            # The transport keys, as task's chart renders them (H4 criterion 3).
+            - name: LISTEN
+              value: "0.0.0.0:50052"
+            - name: METRICS_LISTEN
+              value: "0.0.0.0:9090"
+            {{- $limits := .Values.server.limits }}
+            - name: LISTEN_MAX_CONCURRENT_STREAMS
+              value: {{ $limits.maxConcurrentStreams | int64 | quote }}
+            - name: LISTEN_KEEPALIVE_INTERVAL_SECS
+              value: {{ $limits.keepaliveIntervalSeconds | int64 | quote }}
+            - name: LISTEN_KEEPALIVE_TIMEOUT_SECS
+              value: {{ $limits.keepaliveTimeoutSeconds | int64 | quote }}
+            - name: LISTEN_MAX_HEADER_LIST_BYTES
+              value: {{ $limits.maxHeaderListBytes | int64 | quote }}
+            - name: LISTEN_MAX_CONNECTION_AGE_SECS
+              value: {{ $limits.maxConnectionAgeSeconds | int64 | quote }}
+            - name: MEMORY_TLS_ENABLED
+              value: {{ ternary "1" "0" $memoryTls.enabled | quote }}
+            {{- if $memoryTls.enabled }}
+            - name: MEMORY_TLS_CA_FILE
+              value: /var/run/config/memory-ca/ca.pem
+            {{- end }}
+            {{- if and $memoryTls.enabled $memoryTls.clientCertSecret }}
+            - name: MEMORY_TLS_CLIENT_CERT_FILE
+              value: /var/run/secrets/memory-client-cert/client.crt
+            - name: MEMORY_TLS_CLIENT_KEY_FILE
+              value: /var/run/secrets/memory-client-cert/client.key
+            {{- end }}
+            {{- if $memoryTls.domain }}
+            - name: MEMORY_TLS_DOMAIN
+              value: {{ $memoryTls.domain | quote }}
+            {{- end }}
+            - name: LISTEN_TLS_ENABLED
+              value: {{ ternary "1" "0" .Values.tls.enabled | quote }}
+            {{- if .Values.tls.enabled }}
+            - name: LISTEN_TLS_CERT_FILE
+              value: /var/run/config/serving-cert/tls.crt
+            - name: LISTEN_TLS_KEY_FILE
+              value: /var/run/config/serving-cert/tls.key
+            {{- end }}
+            - name: LISTEN_TLS_CLIENT_AUTH
+              value: {{ .Values.tls.clientAuth | quote }}
+            {{- if and .Values.tls.enabled .Values.tls.clientCaSecret }}
+            - name: LISTEN_TLS_CLIENT_CA_FILE
+              value: /var/run/config/client-ca/ca.crt
+            {{- end }}
+          {{- with .Values.preStopSleepSeconds }}
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ . | int64 }}
+          {{- end }}
+          readinessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 2
+            timeoutSeconds: 1
+            periodSeconds: 2
+            failureThreshold: 2
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # Every Secret is mounted as a DIRECTORY, never subPath, so kubelet
+          # refreshes a renewed file and the rotation watch sees it (ADR-0523).
+          volumeMounts:
+            - name: config-shared
+              mountPath: /etc/yadgar/config/shared
+              readOnly: true
+            {{- if $memoryTls.enabled }}
+            - name: memory-ca
+              mountPath: /var/run/config/memory-ca
+              readOnly: true
+            {{- end }}
+            {{- if and $memoryTls.enabled $memoryTls.clientCertSecret }}
+            - name: memory-client-cert
+              mountPath: /var/run/secrets/memory-client-cert
+              readOnly: true
+            {{- end }}
+            {{- if and $heatDb.enabled $heatDbTls.enabled }}
+            - name: heat-db-ca
+              mountPath: /var/run/config/heat-db-ca
+              readOnly: true
+            {{- end }}
+            {{- if and $heatDb.enabled $heatDbTls.enabled $heatDbTls.clientCertSecret }}
+            - name: heat-db-client-cert
+              mountPath: /var/run/secrets/heat-db-client-cert
+              readOnly: true
+            {{- end }}
+            {{- if .Values.tls.enabled }}
+            - name: serving-cert
+              mountPath: /var/run/config/serving-cert
+              readOnly: true
+            {{- end }}
+            {{- if and .Values.tls.enabled .Values.tls.clientCaSecret }}
+            - name: client-ca
+              mountPath: /var/run/config/client-ca
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: config-shared
+          configMap:
+            name: shared
+        {{- if $memoryTls.enabled }}
+        - name: memory-ca
+          secret:
+            secretName: {{ required "memory.tls.caSecret holds the CA bundle memory is verified against and must be set whenever memory.tls.enabled is" $memoryTls.caSecret }}
+            optional: true
+            items:
+              - key: {{ required "memory.tls.caSecretKey must be set whenever memory.tls.enabled is" $memoryTls.caSecretKey | quote }}
+                path: ca.pem
+        {{- end }}
+        {{- if and $memoryTls.enabled $memoryTls.clientCertSecret }}
+        - name: memory-client-cert
+          secret:
+            secretName: {{ $memoryTls.clientCertSecret | quote }}
+            optional: true
+            items:
+              - key: {{ required "memory.tls.clientCertSecretKey must be set whenever memory.tls.clientCertSecret is" $memoryTls.clientCertSecretKey | quote }}
+                path: client.crt
+              - key: {{ required "memory.tls.clientKeySecretKey must be set whenever memory.tls.clientCertSecret is" $memoryTls.clientKeySecretKey | quote }}
+                path: client.key
+        {{- end }}
+        {{- if and $heatDb.enabled $heatDbTls.enabled }}
+        - name: heat-db-ca
+          secret:
+            secretName: {{ required "heatDb.tls.caSecret holds the CA bundle heat-db is verified against and must be set whenever heatDb.tls.enabled is" $heatDbTls.caSecret }}
+            optional: true
+            items:
+              - key: {{ required "heatDb.tls.caSecretKey must be set whenever heatDb.tls.enabled is" $heatDbTls.caSecretKey | quote }}
+                path: ca.pem
+        {{- end }}
+        {{- if and $heatDb.enabled $heatDbTls.enabled $heatDbTls.clientCertSecret }}
+        - name: heat-db-client-cert
+          secret:
+            secretName: {{ $heatDbTls.clientCertSecret | quote }}
+            optional: true
+            items:
+              - key: {{ required "heatDb.tls.clientCertSecretKey must be set whenever heatDb.tls.clientCertSecret is" $heatDbTls.clientCertSecretKey | quote }}
+                path: client.crt
+              - key: {{ required "heatDb.tls.clientKeySecretKey must be set whenever heatDb.tls.clientCertSecret is" $heatDbTls.clientKeySecretKey | quote }}
+                path: client.key
+        {{- end }}
+        {{- if .Values.tls.enabled }}
+        - name: serving-cert
+          secret:
+            secretName: {{ required "tls.certSecret holds the certificate and private key this service presents and must be set whenever tls.enabled is" .Values.tls.certSecret }}
+            optional: true
+            items:
+              - key: {{ required "tls.certSecretKey must be set whenever tls.enabled is" .Values.tls.certSecretKey | quote }}
+                path: tls.crt
+              - key: {{ required "tls.keySecretKey must be set whenever tls.enabled is" .Values.tls.keySecretKey | quote }}
+                path: tls.key
+        {{- end }}
+        {{- if and .Values.tls.enabled .Values.tls.clientCaSecret }}
+        - name: client-ca
+          secret:
+            secretName: {{ .Values.tls.clientCaSecret | quote }}
+            items:
+              - key: {{ required "tls.clientCaSecretKey must be set whenever tls.clientCaSecret is" .Values.tls.clientCaSecretKey | quote }}
+                path: ca.crt
+        {{- end }}

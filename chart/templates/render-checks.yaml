@@ -1,0 +1,108 @@
+{{- /*
+EVERY RENDER CHECK THIS CHART DECLARES, IN ONE FILE, AND THE FILE RENDERS NOTHING.
+
+The filename does not begin with an underscore: helm never renders a partial,
+so a `fail` there would never fire.
+
+`values.schema.json` owns each key's type and range. This file owns what a
+schema cannot state: one key against another, the values of `tls.clientAuth`,
+and the CRD a toggle needs.
+
+`tests/chart.rs` reads the two literals below, 25 and 20, and holds them to
+`yadgar_lifecycle::DRAIN_BUDGET` and to heat's `schedule::TICK`. Change a
+literal only together with the constant it names.
+*/ -}}
+
+{{- /*
+NO gRPC CLIENTS (H4 criterion 6). heat serves no verb, so a client in
+`networkPolicy.clients` would only open 50052 to a pod with nothing to call.
+*/ -}}
+{{- if compact (.Values.networkPolicy.clients | default list) }}
+{{- fail (printf "heat: networkPolicy.clients must be empty and is %s. heat serves gRPC health and metrics only, and no client calls it (plan H4), so the policy admits no client pod. Delete the entries." (toJson .Values.networkPolicy.clients)) }}
+{{- end }}
+
+{{- /*
+`tls.clientAuth`: off, optional or required (ADR-0854), as task's chart. A
+bare off is YAML false, which this refuses by name.
+*/ -}}
+{{- if not (kindIs "string" .Values.tls.clientAuth) }}
+{{- fail (printf "heat: tls.clientAuth must be the string \"off\", \"optional\" or \"required\" and is %s (%s). A bare off is YAML false: quote it." (kindOf .Values.tls.clientAuth) (toJson .Values.tls.clientAuth)) }}
+{{- end }}
+{{- if not (has .Values.tls.clientAuth (list "off" "optional" "required")) }}
+{{- fail (printf "heat: tls.clientAuth must be \"off\", \"optional\" or \"required\" and is %s." (toJson .Values.tls.clientAuth)) }}
+{{- end }}
+{{- if and (ne .Values.tls.clientAuth "off") (not .Values.tls.enabled) }}
+{{- fail (printf "heat: tls.clientAuth is %s but tls.enabled is false. A client certificate can only be checked over TLS: set tls.enabled true, or tls.clientAuth \"off\"." (toJson .Values.tls.clientAuth)) }}
+{{- end }}
+{{- if and (ne .Values.tls.clientAuth "off") (not .Values.tls.clientCaSecret) }}
+{{- fail (printf "heat: tls.clientAuth is %s but tls.clientCaSecret names no Secret. Name the Secret holding the CA that signs callers' certificates." (toJson .Values.tls.clientAuth)) }}
+{{- end }}
+
+{{- /*
+THE KEEPALIVE TIMEOUT SITS BELOW THE INTERVAL (ADR-1006), as task's chart.
+*/ -}}
+{{- if ge (int64 .Values.server.limits.keepaliveTimeoutSeconds) (int64 .Values.server.limits.keepaliveIntervalSeconds) }}
+{{- fail (printf "heat: server.limits.keepaliveTimeoutSeconds (%d) must be below server.limits.keepaliveIntervalSeconds (%d)." (int64 .Values.server.limits.keepaliveTimeoutSeconds) (int64 .Values.server.limits.keepaliveIntervalSeconds)) }}
+{{- end }}
+
+{{- /*
+THE IN-PAGE RENEW BOUND (#1269 item 1, #1272). The pass renews the lease
+inside a page once half of lease.ttlSeconds has passed, checked before each
+AdjustHeat call. One call can take memory.requestTimeoutSeconds, so the
+lease holds only while 2 x memory.requestTimeoutSeconds < lease.ttlSeconds.
+Compared doubled, so an odd TTL does not round.
+*/ -}}
+{{- $memoryTimeout := int64 .Values.memory.requestTimeoutSeconds }}
+{{- $ttl := int64 .Values.lease.ttlSeconds }}
+{{- if ge (mul 2 $memoryTimeout) $ttl }}
+{{- fail (printf "heat: memory.requestTimeoutSeconds (%d) must be below half of lease.ttlSeconds (%d). The pass renews the lease once half its time has passed, checked before each call; a call as long as half the lease lets it lapse mid-page, and the other replica then runs the pass too (#1269)." $memoryTimeout $ttl) }}
+{{- end }}
+
+{{- /*
+THE IDLE-HOLDER BOUND (#1272). A holder between passes renews every TICK
+(20 s, heat `src/schedule.rs`), and one renew can take
+heatDb.requestTimeoutSeconds. So 20 + heatDb.requestTimeoutSeconds <
+lease.ttlSeconds keeps the lease while heat-db is slow. With heat-db off
+there is no lease to keep.
+*/ -}}
+{{- if .Values.heatDb.enabled }}
+{{- $heatDbTimeout := int64 .Values.heatDb.requestTimeoutSeconds }}
+{{- if ge (add 20 $heatDbTimeout) $ttl }}
+{{- fail (printf "heat: 20 s (the tick) + heatDb.requestTimeoutSeconds (%d) must be below lease.ttlSeconds (%d). An idle holder renews once a tick, and a slow heat-db would let its lease lapse between renews (#1272). Raise lease.ttlSeconds or lower heatDb.requestTimeoutSeconds." $heatDbTimeout $ttl) }}
+{{- end }}
+{{- end }}
+
+{{- /*
+THE GRACE PERIOD COVERS THE DRAIN AND THE RELEASE (#1044). Kubelet runs
+preStop inside terminationGracePeriodSeconds, then SIGTERM starts the drain
+(yadgar_lifecycle::DRAIN_BUDGET, 25 s), then heat releases the lease with one
+heat-db call (heatDb.requestTimeoutSeconds), then 5 s to log and exit. Below
+the sum, kubelet kills the pod mid-release and the 5 s takeover becomes
+lease.ttlSeconds. 0 or no value renders no field, and kubelet's 30 s default
+is below the sum, so both are refused. The check applies with heat-db off
+too: the default covers both cases.
+*/ -}}
+{{- $grace := 0 }}
+{{- if and (hasKey .Values "terminationGracePeriodSeconds") (not (kindIs "invalid" .Values.terminationGracePeriodSeconds)) }}
+{{- $grace = int64 .Values.terminationGracePeriodSeconds }}
+{{- end }}
+{{- $preStop := 0 }}
+{{- if and (hasKey .Values "preStopSleepSeconds") (not (kindIs "invalid" .Values.preStopSleepSeconds)) }}
+{{- $preStop = int64 .Values.preStopSleepSeconds }}
+{{- end }}
+{{- $floor := add $preStop 25 5 (int64 .Values.heatDb.requestTimeoutSeconds) }}
+{{- if lt (int64 $grace) (int64 $floor) }}
+{{- fail (printf "heat: terminationGracePeriodSeconds (%d) must be at least %d: %d (preStopSleepSeconds) + 25 (yadgar_lifecycle::DRAIN_BUDGET) + 5 (exit margin) + %d (heatDb.requestTimeoutSeconds, the lease release after the drain). 0 or no value leaves kubelet's 30 s default, which is too short." (int64 $grace) (int64 $floor) $preStop (int64 .Values.heatDb.requestTimeoutSeconds)) }}
+{{- end }}
+
+{{- /*
+THE CLIENT CERTIFICATE NEEDS cert-manager (D80). The toggle is off by default,
+so this check never refuses an offline render at the defaults.
+*/ -}}
+{{- if .Values.clientCertificate.create }}
+{{- include "heat.require-api" (dict
+      "context" $
+      "apiVersion" "cert-manager.io/v1"
+      "operator" "cert-manager"
+      "toggle" "clientCertificate.create") }}
+{{- end }}

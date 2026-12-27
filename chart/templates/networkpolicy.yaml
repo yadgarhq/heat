@@ -1,0 +1,43 @@
+{{- /*
+INGRESS ONLY, AND NO gRPC CLIENTS (H4 criterion 6).
+
+heat serves gRPC health and metrics, and no verb. So the policy has no rule
+that admits a client pod to 50052: `networkPolicy.clients` is empty, and
+`templates/render-checks.yaml` refuses a non-empty list. Kubelet's readiness
+probe reaches 50052 from the node, and the NetworkPolicy API always admits
+traffic from the pod's own node.
+
+The one rule admits the metrics port, 9090, from the namespace in
+`scrapeFrom.namespace`. With no namespace the policy holds no rule and admits
+nothing: an empty `ingress` list denies, where a rule with no `from` would
+admit every source.
+
+`policyTypes` is `[Ingress]` alone. The policy states no egress rule, so it
+does not restrict heat's dials to memory and heat-db.
+*/ -}}
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Chart.Name }}-ingress
+  labels:
+    app: {{ .Chart.Name }}
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ .Chart.Name }}
+  policyTypes:
+    - Ingress
+  {{- if .Values.networkPolicy.scrapeFrom.namespace }}
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 9090
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.scrapeFrom.namespace | quote }}
+  {{- else }}
+  ingress: []
+  {{- end }}
+{{- end }}
