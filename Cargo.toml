@@ -54,6 +54,9 @@ tokio = { version = "1", features = [
   "time",
 ] }
 thiserror = "2"
+# The job's counters and gauges (H2). The same facade the telemetry crate's
+# Prometheus exporter installs a recorder for: one version, 0.25, in the lock.
+metrics = "0.25"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # THE CALLER CHECK (H1): heat decodes its own client leaf at boot and refuses
@@ -78,7 +81,6 @@ tokio = { version = "1", features = [
   "time",
   "io-util",
 ] }
-metrics = "0.25"
 metrics-util = { version = "0.21", features = ["debugging"] }
 # Certificate authorities and leaves are MINTED PER RUN, never checked in: a
 # fixture key in the repository is a secret in the repository.
