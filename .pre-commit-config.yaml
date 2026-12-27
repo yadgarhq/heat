@@ -1,19 +1,10 @@
 # Every yadgarhq repo carries pre-commit (D59). Hook failure is signal, not
 # obstacle: fix the cause and re-stage. Never --no-verify.
 #
-# HEAT IS A REPOSITORY SKELETON (P11 in plans/the-background-modules.md). This
-# file is yadgarhq/task's, with FOUR HOOKS LEFT OUT because each one refuses a
-# tree that has nothing for it to judge yet. They are not exempted; they are
-# not referenced. Each comes back, in a hook-surface pull request of its own,
-# with the stage that gives it a subject:
-#
-#   - boot-reads-watched: H1. Its gate needs a watch set in src/rotate.rs.
-#   - chart-baseline, chart-network-policy: H4. Each has a floor of one chart.
-#   - the local pytest-scripts hook: H4. It runs scripts/tests/, the chart's
-#     render suite, which comes with the chart.
-#
-# Until then this block differs from the `service` class in yadgarhq/actions
-# classes.json, and the fan-out proposes the full class block at its next tag.
+# This block is the `service` class in yadgarhq/actions classes.json, plus the
+# local pytest-scripts hook. The four hooks the skeleton left out are back:
+# boot-reads-watched (H1), chart-baseline, chart-network-policy and
+# pytest-scripts (H4). Each restore was a hook-only PR (ADR-1844).
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
@@ -116,3 +107,18 @@ repos:
       # measurement.
       - id: no-test-skips
       - id: boot-reads-watched
+      - id: chart-baseline
+      - id: chart-network-policy
+
+  # LOCAL: the chart's render suite, scripts/tests/test_chart.py. Same entry and
+  # pins as yadgarhq/task. It needs helm on PATH and fails without it
+  # (ADR-0650); ci-pr.yaml's precommit job installs helm.
+  - repo: local
+    hooks:
+      - id: pytest-scripts
+        name: pytest scripts/tests
+        language: python
+        additional_dependencies: ["pytest==9.1.1", "pyyaml==6.0.3"]
+        entry: pytest scripts/tests/ -q
+        pass_filenames: false
+        always_run: true
