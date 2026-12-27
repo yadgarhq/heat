@@ -7,11 +7,28 @@ license = "Apache-2.0"
 description = "heat: the nightly memory heat decay, a loop in its own Deployment (ADR-1720, ADR-1722)."
 repository = "https://github.com/yadgarhq/heat"
 
-# NO DEPENDENCIES YET. This is the repository skeleton only: the scaffolding
-# copied from yadgarhq/task, without its code and its store client. The proto
-# client arrives in stage H0 and the boot and health code in stage H1
-# (plans/the-background-modules.md in yadgarhq/docs).
+# THE PROTO CLIENT (stage H0). heat is a gRPC CLIENT of memory's
+# `MemoryService` and serves no generated service; gRPC health arrives in stage
+# H1. Same tonic and prost majors as yadgarhq/memory.
+#
+# NO sqlx, NO store client: heat reaches memories only through `memory`'s logic
+# tier, never through `memory-db` (ADR-0610, ADR-0613).
 [dependencies]
+tonic = { version = "0.14", default-features = false, features = [
+  "codegen",
+  "channel",
+  "transport",
+] }
+tonic-prost = "0.14"
+prost = "0.14"
+prost-types = "0.14"
+
+[build-dependencies]
+tonic-prost-build = "0.14"
+# build.rs decodes the descriptor set of pass 1 and hands pass 2 only the file
+# of the one service heat calls (see build.rs).
+prost = "0.14"
+prost-types = "0.14"
 
 [lints.rust]
 unsafe_code = "forbid"
