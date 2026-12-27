@@ -35,6 +35,7 @@ COPY --from=builder /app/target/x86_64-unknown-linux-musl/release/yadgar-heat /y
 # line the image looks like it runs as root. Stating it also means a future change
 # of base cannot silently drop the guarantee.
 USER 65532:65532
-# No EXPOSE yet: heat serves gRPC health only, and its port arrives with the
-# skeleton (stage H1). task exposed 50052.
+# heat serves gRPC health and reflection only (stage H1), on the `LISTEN`
+# address the chart renders. 50052 is the logic tier's port, as in task.
+EXPOSE 50052
 ENTRYPOINT ["/yadgar-heat"]

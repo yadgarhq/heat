@@ -7,21 +7,60 @@ license = "Apache-2.0"
 description = "heat: the nightly memory heat decay, a loop in its own Deployment (ADR-1720, ADR-1722)."
 repository = "https://github.com/yadgarhq/heat"
 
-# THE PROTO CLIENT (stage H0). heat is a gRPC CLIENT of memory's
-# `MemoryService` and serves no generated service; gRPC health arrives in stage
-# H1. Same tonic and prost majors as yadgarhq/memory.
+# heat is a gRPC CLIENT of memory's `MemoryService` (stage H0) and serves gRPC
+# health and reflection only (stage H1). Same tonic and prost majors as
+# yadgarhq/memory.
 #
 # NO sqlx, NO store client: heat reaches memories only through `memory`'s logic
-# tier, never through `memory-db` (ADR-0610, ADR-0613).
+# tier, never through `memory-db` (ADR-0610, ADR-0613). Its lease store is
+# `heat-db`, reached through a client in stage H3. `tests/boot.rs` reads
+# Cargo.lock and refuses either crate.
 [dependencies]
 tonic = { version = "0.14", default-features = false, features = [
   "codegen",
-  "channel",
+  "router",
+  "server",
   "transport",
+  "channel",
+  # `tls-ring`, NOT `tls-aws-lc`: the provider yadgar-dial and yadgar-lifecycle
+  # pick, and the one that builds for x86_64-unknown-linux-musl (D63).
+  "tls-ring",
 ] }
 tonic-prost = "0.14"
 prost = "0.14"
 prost-types = "0.14"
+# THE ONLY SERVICES heat SERVES (H1): `grpc.health.v1.Health` and the
+# reflection service, which lists Health and itself and nothing else.
+tonic-health = { version = "0.14", default-features = false }
+tonic-reflection = { version = "0.14", default-features = false, features = [
+  "server",
+] }
+# The listener's transport and client-certificate verification, the
+# exit-on-change rotation watcher (ADR-0523), the SIGTERM drain and its budget.
+# Pinned by a published tag (ADR-0526).
+yadgar-lifecycle = { git = "https://github.com/yadgarhq/lifecycle.git", tag = "v0.5.3", features = [
+  "serve-tls",
+] }
+# The balanced, lazily dialled channel to `memory` (D23, ADR-0532) and the
+# request-timeout bound (ADR-0925 Q-C1).
+yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.2" }
+yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.0", features = ["grpc"] }
+tokio = { version = "1", features = [
+  "macros",
+  "net",
+  "rt-multi-thread",
+  "signal",
+  "sync",
+  "time",
+] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+# THE CALLER CHECK (H1): heat decodes its own client leaf at boot and refuses
+# any common name but `heat-caller`, read with yadgar-lifecycle's
+# `leaf_common_name`, the function memory's gate reads it with. Already in the
+# lock file through yadgar-lifecycle, so it adds no crate.
+rustls-pki-types = "1"
 
 [build-dependencies]
 tonic-prost-build = "0.14"
@@ -29,6 +68,26 @@ tonic-prost-build = "0.14"
 # of the one service heat calls (see build.rs).
 prost = "0.14"
 prost-types = "0.14"
+
+[dev-dependencies]
+tokio = { version = "1", features = [
+  "macros",
+  "rt-multi-thread",
+  "test-util",
+  "net",
+  "time",
+  "io-util",
+] }
+metrics = "0.25"
+metrics-util = { version = "0.21", features = ["debugging"] }
+# Certificate authorities and leaves are MINTED PER RUN, never checked in: a
+# fixture key in the repository is a secret in the repository.
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
+# `tests/caller.rs`'s stub peer: a bare TLS acceptor that records the client
+# certificate. It is not a `MemoryService` server, which heat never generates.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+serde_json = "1"
 
 [lints.rust]
 unsafe_code = "forbid"

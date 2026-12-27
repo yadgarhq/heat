@@ -1,7 +1,22 @@
 //! `heat`: the nightly memory heat decay (ADR-1720, ADR-1722).
 //!
-//! Stage H0 of `plans/the-background-modules.md` (yadgarhq/docs): the
-//! generated client of memory's logic tier. build.rs writes both trees.
+//! Stage H1 of `plans/the-background-modules.md` (yadgarhq/docs): the
+//! skeleton. heat boots, reads its knobs with no compiled-in default
+//! (ADR-0569), serves gRPC health and reflection only, and dials `memory`
+//! presenting the `heat-caller` client leaf (ADR-1834). The pass is H2.
+//!
+//! **It holds no store (ADR-0610, ADR-0613).** There is no sqlx and no
+//! `yadgar-store` in this crate's dependency tree: heat reaches memories only
+//! through `memory`'s logic tier. Its lease store is `heat-db`, reached
+//! through a client in H3.
+
+#![forbid(unsafe_code)]
+
+pub mod health;
+pub mod knobs;
+pub mod rotate;
+pub mod serve;
+pub mod upstream;
 
 /// The messages of `memoryapi.proto` and of its import closure, generated
 /// without any client or server (build.rs, pass 1).
