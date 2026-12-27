@@ -336,7 +336,7 @@ fn the_client_leaf_and_its_key_are_watched() {
     std::fs::write(config.path(), support::FIXTURE).unwrap();
     let shared = TempFile(config.path().to_path_buf());
 
-    let inputs = yadgar_heat::rotate::watch_set(None, Some(&tls), &config);
+    let inputs = yadgar_heat::rotate::watch_set(None, Some(&tls), None, &config);
     let watched: Vec<PathBuf> = inputs.watched().iter().map(|p| p.to_path_buf()).collect();
     for want in [
         ca.path(),
@@ -350,6 +350,65 @@ fn the_client_leaf_and_its_key_are_watched() {
             want.display()
         );
     }
+}
+
+/// ADR-0523, stage H3: heat-db's CA bundle and the leaf heat presents to it
+/// join the watch set too, as the fourth member.
+#[test]
+fn the_heat_db_ca_and_leaf_are_watched() {
+    let p = pki();
+    let ca = p.ca_file();
+    let leaf = p.leaf(HEAT_CALLER);
+    let vars = [
+        ("HEAT_DB_TLS_ENABLED", "1".to_string()),
+        ("HEAT_DB_TLS_CA_FILE", ca.arg()),
+        ("HEAT_DB_TLS_CLIENT_CERT_FILE", leaf.cert.arg()),
+        ("HEAT_DB_TLS_CLIENT_KEY_FILE", leaf.key.arg()),
+    ];
+    let tls = UpstreamTls::from_lookup(upstream::HEAT_DB, |key| {
+        vars.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())
+    })
+    .unwrap()
+    .unwrap();
+    upstream::check_caller(&tls).expect("the leaf names heat-caller");
+    let config = yadgar_heat::rotate::Configuration::under(ca.path().with_extension("d"));
+    std::fs::create_dir_all(config.path().parent().unwrap()).unwrap();
+    std::fs::write(config.path(), support::FIXTURE).unwrap();
+    let _shared = TempFile(config.path().to_path_buf());
+
+    let inputs = yadgar_heat::rotate::watch_set(None, None, Some(&tls), &config);
+    let watched: Vec<PathBuf> = inputs.watched().iter().map(|p| p.to_path_buf()).collect();
+    for want in [ca.path(), leaf.cert.path(), leaf.key.path()] {
+        assert!(
+            watched.iter().any(|w| w == want),
+            "{} must be watched; the set is {watched:?}",
+            want.display()
+        );
+    }
+}
+
+/// A heat-db leaf with another name refuses, naming the heat-db knob.
+#[test]
+fn a_heat_db_leaf_with_another_name_refuses_naming_the_heat_db_knob() {
+    let p = pki();
+    let ca = p.ca_file();
+    let leaf = p.leaf("not-heat");
+    let vars = [
+        ("HEAT_DB_TLS_ENABLED", "1".to_string()),
+        ("HEAT_DB_TLS_CA_FILE", ca.arg()),
+        ("HEAT_DB_TLS_CLIENT_CERT_FILE", leaf.cert.arg()),
+        ("HEAT_DB_TLS_CLIENT_KEY_FILE", leaf.key.arg()),
+    ];
+    let tls = UpstreamTls::from_lookup(upstream::HEAT_DB, |key| {
+        vars.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())
+    })
+    .unwrap()
+    .unwrap();
+    let message = upstream::check_caller(&tls).unwrap_err().to_string();
+    assert!(
+        message.contains("HEAT_DB_TLS_CLIENT_CERT_FILE"),
+        "got: {message}"
+    );
 }
 
 /// A file that deletes itself and its directory.

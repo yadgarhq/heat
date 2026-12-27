@@ -119,10 +119,14 @@ impl Material for UpstreamTls {
 /// first polls would put the rest of boot inside a window where a kubelet swap
 /// quietly becomes the baseline, and the real rotation would never be noticed.
 // ADR-0523-LIBRARY-WATCHED: yadgar_lifecycle::serve_tls::ServerTls
+///
+/// **`heat_db` IS THE FOURTH MEMBER (stage H3):** heat-db's CA bundle and the
+/// `heat-caller` leaf heat presents to it, read the same way as `memory`'s.
 pub fn watch_set(
     listener: Option<&ServerTls>,
     upstream: Option<&UpstreamTls>,
+    heat_db: Option<&UpstreamTls>,
     config: &Configuration,
 ) -> Inputs {
-    Inputs::of(SERVICE, &[&listener, &upstream, config])
+    Inputs::of(SERVICE, &[&listener, &upstream, &heat_db, config])
 }

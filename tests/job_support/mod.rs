@@ -89,11 +89,21 @@ pub struct Replica {
 impl Replica {
     /// A replica that dials `stub`, holds `lease` and reads `clock`.
     pub async fn new(stub: &Stub, lease: ReplicaLease, clock: TestClock, batch: u32) -> Self {
+        Self::with_settings(stub, lease, clock, settings(batch)).await
+    }
+
+    /// A replica with exactly `settings`.
+    pub async fn with_settings(
+        stub: &Stub,
+        lease: ReplicaLease,
+        clock: TestClock,
+        settings: Settings,
+    ) -> Self {
         let recorder = DebuggingRecorder::new();
         let snapshotter = recorder.snapshotter();
         let metrics = metrics::with_local_recorder(&recorder, Metrics::register);
         let channel = stub.channel().await;
-        let job = Job::new(channel, lease, clock, settings(batch), metrics);
+        let job = Job::new(channel, lease, clock, settings, metrics);
         Self {
             job,
             recorder: snapshotter,

@@ -12,7 +12,8 @@
 //!
 //! Stage H2 adds the job: [`job`] runs the leased nightly `AdjustHeat` pass,
 //! [`lease`] is the `Lease` trait it is written against, [`schedule`] decides
-//! when a pass is due, and [`metrics`] holds its counters and gauges.
+//! when a pass is due, and [`metrics`] holds its counters and gauges. Stage H3
+//! adds [`lease::db`], the `heat-db` client that implements the trait.
 
 #![forbid(unsafe_code)]
 
@@ -33,9 +34,16 @@ pub mod messages {
     include!(concat!(env!("OUT_DIR"), "/messages.rs"));
 }
 
-/// The client of `yadgar.memoryapi.v1.MemoryService`, the one service heat
-/// calls (build.rs, pass 2). No server is generated, and no other client.
+/// The client of `yadgar.memoryapi.v1.MemoryService` (build.rs, pass 2). No
+/// server is generated. The only other client is [`heatdb_api`]'s.
 #[allow(clippy::all)]
 pub mod api {
     include!(concat!(env!("OUT_DIR"), "/client/yadgar.memoryapi.v1.rs"));
+}
+
+/// The client of `yadgar.heatdb.v1.HeatDbService`, heat's lease store (stage
+/// H3; build.rs, pass 2). No server is generated.
+#[allow(clippy::all)]
+pub mod heatdb_api {
+    include!(concat!(env!("OUT_DIR"), "/client/yadgar.heatdb.v1.rs"));
 }

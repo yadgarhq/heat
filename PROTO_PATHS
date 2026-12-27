@@ -2,11 +2,14 @@
 # packages at the tag in PROTO_VERSION; CI runs the same export and fails on any
 # difference.
 #
-# heat is a CLIENT of `MemoryService` (memory's logic tier) and of nothing else
-# (stage H0, plans/the-background-modules.md in yadgarhq/docs). It calls
-# `AdjustHeat` (memory M13) and `ListHeatTargets` (memory M25, OR3 (a)). Only
-# `memory` calls `memory-db` (ADR-0610, ADR-0613), so heat lists no store
-# package here.
+# heat is a CLIENT of two services and of nothing else
+# (plans/the-background-modules.md in yadgarhq/docs):
+#   - `MemoryService` (memory's logic tier, stage H0). It calls `AdjustHeat`
+#     (memory M13) and `ListHeatTargets` (memory M25, OR3 (a)). Only `memory`
+#     calls `memory-db` (ADR-0610, ADR-0613), so heat lists no memory store
+#     package here.
+#   - `HeatDbService` (heat's own lease store, stage H3; OR2 (a), ADR-1842).
+#     It calls `AcquireLease`, `RenewLease` and `ReleaseLease`.
 #
 # THE IMPORT CLOSURE STILL BRINGS TWO MORE FILES. `memoryapi.proto` imports
 # `yadgar/tag/v1` (`ResolvedTag`, `Tag`) and `yadgar/memory/v1` (`Memory`,
@@ -15,3 +18,4 @@
 # generated from them.
 yadgar/memoryapi/v1
 yadgar/common/v1
+yadgar/heatdb/v1

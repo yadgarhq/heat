@@ -4,6 +4,7 @@
 //!   outside its range, refuses the boot, and the refusal names the knob.
 //! - heat owns no `-db`: the lock file holds neither `yadgar-store` nor `sqlx`.
 //! - SIGTERM drains and exits 0 within the drain budget.
+//! - Stage H3: the heat-db switch and its knobs refuse the boot naming them.
 //!
 //! The refusals run the REAL binary through the harness in `support`, so they
 //! test the boot `main` runs, not a copy of it. The boundary rows also go
@@ -106,6 +107,44 @@ fn every_knob_outside_its_range_refuses_the_boot_naming_it() {
             key,
             &format!("{key}={value:?}"),
         );
+    }
+}
+
+/// Stage H3: `HEAT_DB_ENABLED` has no default (ADR-0845), and with "1" each
+/// heat-db knob is required. Each refusal names the variable, before anything
+/// listens.
+#[test]
+fn the_heat_db_switch_and_its_knobs_refuse_the_boot_naming_them() {
+    let without = |key: &str| -> Vec<(&'static str, &'static str)> {
+        cleartext_env()
+            .into_iter()
+            .filter(|(k, _)| *k != key)
+            .collect()
+    };
+    let mut cases: Vec<(Vec<(&'static str, &'static str)>, &str)> = vec![
+        (without("HEAT_DB_ENABLED"), "HEAT_DB_ENABLED"),
+        (
+            [without("HEAT_DB_ENABLED"), vec![("HEAT_DB_ENABLED", "yes")]].concat(),
+            "HEAT_DB_ENABLED",
+        ),
+    ];
+    let on = [
+        ("HEAT_DB_ENABLED", "1"),
+        ("HEAT_DB_HOST", "127.0.0.1"),
+        ("HEAT_DB_PORT", "50051"),
+        ("HEAT_DB_HOLDER", "heat-0"),
+        ("HEAT_DB_REQUEST_TIMEOUT_SECONDS", "14"),
+        ("HEAT_DB_TLS_ENABLED", "0"),
+    ];
+    for (missing, _) in on.iter().skip(1) {
+        let vars: Vec<_> = without("HEAT_DB_ENABLED")
+            .into_iter()
+            .chain(on.iter().copied().filter(|(k, _)| k != missing))
+            .collect();
+        cases.push((vars, missing));
+    }
+    for (vars, key) in cases {
+        assert_refused_naming(&vars, key, &format!("{key} missing or invalid"));
     }
 }
 

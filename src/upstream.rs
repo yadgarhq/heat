@@ -90,8 +90,21 @@ use yadgar_dial::{BalanceError, RequestTimeoutError, TlsOptions};
 /// has two, and uses the identical shape for both.
 pub const MEMORY: &str = "MEMORY";
 
+/// The environment prefix of heat's second upstream, `heat-db`, its lease store
+/// (stage H3). Same shape as [`MEMORY`].
+pub const HEAT_DB: &str = "HEAT_DB";
+
+/// The chart block that renders one upstream's knobs, for the refusals.
+fn chart_root(prefix: &str) -> &'static str {
+    match prefix {
+        HEAT_DB => "heatDb",
+        _ => "memory",
+    }
+}
+
 /// The one client-certificate common name `memory` admits on `AdjustHeat` and
 /// `ListHeatTargets` (ADR-1834). The same constant as memory's `HEAT_CALLER`.
+/// `heat-db` admits the same leaf, and only it, on every verb (stage HD).
 ///
 /// **A CONSTANT, NOT A KNOB.** Which workload may write heat is the ADR's
 /// decision, not a deployment's choice.
@@ -105,7 +118,8 @@ pub enum TlsConfigError {
          compiled-in default, so this service cannot guess whether to dial over TLS: leaving \
          it unset or empty is refused exactly like any other value outside the two it accepts. \
          Write \"1\" to dial over TLS or \"0\" to dial in cleartext. The chart renders this \
-         from `memory.tls.enabled`."
+         from `{chart}.tls.enabled`.",
+        chart = chart_root(.0)
     )]
     EnabledNotBoolean(&'static str, String),
 
@@ -139,9 +153,9 @@ pub enum TlsConfigError {
 
     #[error(
         "{0}_TLS_ENABLED is \"1\" but {0}_TLS_CLIENT_CERT_FILE and {0}_TLS_CLIENT_KEY_FILE \
-         name no client leaf. memory admits exactly one caller on the verbs heat calls, the \
-         leaf named \"heat-caller\" (ADR-1834), so a heat that presents none can do \
-         nothing. Point both at the `heat-caller` leaf the platform layer issues, or write \
+         name no client leaf. memory and heat-db each admit exactly one caller on the verbs \
+         heat calls, the leaf named \"heat-caller\" (ADR-1834), so a heat that presents none \
+         can do nothing. Point both at the `heat-caller` leaf the platform layer issues, or write \
          \"0\" to {0}_TLS_ENABLED to dial in cleartext."
     )]
     ClientIdentityRequired(&'static str),
@@ -157,6 +171,7 @@ pub enum TlsConfigError {
 /// say — and is not needed otherwise.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpstreamTls {
+    prefix: &'static str,
     ca_file: PathBuf,
     domain: Option<String>,
     client: Option<ClientIdentity>,
@@ -282,6 +297,7 @@ impl UpstreamTls {
         };
 
         Ok(Some(Self {
+            prefix,
             ca_file: PathBuf::from(get("TLS_CA_FILE").ok_or(TlsConfigError::NoCaFile(prefix))?),
             domain: get("TLS_DOMAIN"),
             client,
@@ -337,34 +353,43 @@ impl UpstreamTls {
 #[derive(Debug, thiserror::Error)]
 pub enum CallerError {
     #[error(
-        "MEMORY_TLS_CLIENT_CERT_FILE names {path}, which cannot be read: {source}. heat \
-         presents this leaf to memory, which admits only \"heat-caller\" (ADR-1834)."
+        "{prefix}_TLS_CLIENT_CERT_FILE names {path}, which cannot be read: {source}. heat \
+         presents this leaf upstream, which admits only \"heat-caller\" (ADR-1834)."
     )]
     Unreadable {
+        prefix: &'static str,
         path: String,
         #[source]
         source: std::io::Error,
     },
 
     #[error(
-        "MEMORY_TLS_CLIENT_CERT_FILE names {path}, which holds no PEM certificate heat can \
-         parse ({reason}). heat presents this leaf to memory, which admits only \
+        "{prefix}_TLS_CLIENT_CERT_FILE names {path}, which holds no PEM certificate heat can \
+         parse ({reason}). heat presents this leaf upstream, which admits only \
          \"heat-caller\" (ADR-1834)."
     )]
-    Undecodable { path: String, reason: String },
+    Undecodable {
+        prefix: &'static str,
+        path: String,
+        reason: String,
+    },
 
     #[error(
-        "MEMORY_TLS_CLIENT_CERT_FILE names {path}, a leaf whose common name is {found}. \
-         memory admits exactly one caller on the verbs heat calls, \"heat-caller\" \
-         (ADR-1834), so heat refuses to start rather than fail every call. Mount the \
-         `heat-caller` leaf the platform layer issues."
+        "{prefix}_TLS_CLIENT_CERT_FILE names {path}, a leaf whose common name is {found}. \
+         memory and heat-db each admit exactly one caller on the verbs heat calls, \
+         \"heat-caller\" (ADR-1834), so heat refuses to start rather than fail every call. \
+         Mount the `heat-caller` leaf the platform layer issues."
     )]
-    WrongName { path: String, found: String },
+    WrongName {
+        prefix: &'static str,
+        path: String,
+        found: String,
+    },
 }
 
 /// Refuse a client leaf whose common name is not [`HEAT_CALLER`].
 ///
-/// The leaf is the first certificate in `MEMORY_TLS_CLIENT_CERT_FILE`. The
+/// The leaf is the first certificate in `<PREFIX>_TLS_CLIENT_CERT_FILE`. The
 /// subject must carry exactly one common name, and it must be `heat-caller`:
 /// memory reads the name with the same `leaf_common_name` and admits no other
 /// (ADR-1834).
@@ -378,12 +403,15 @@ pub fn check_caller(tls: &UpstreamTls) -> Result<(), CallerError> {
         return Ok(());
     };
     let shown = path.display().to_string();
+    let prefix = tls.prefix;
     // ADR-0523-WATCHED: UpstreamTls
     let bytes = std::fs::read(path).map_err(|source| CallerError::Unreadable {
+        prefix,
         path: shown.clone(),
         source,
     })?;
     let leaf = CertificateDer::from_pem_slice(&bytes).map_err(|e| CallerError::Undecodable {
+        prefix,
         path: shown.clone(),
         reason: e.to_string(),
     })?;
@@ -392,10 +420,12 @@ pub fn check_caller(tls: &UpstreamTls) -> Result<(), CallerError> {
     match yadgar_lifecycle::serve_tls::leaf_common_name(&leaf) {
         Some(name) if name == HEAT_CALLER => Ok(()),
         Some(name) => Err(CallerError::WrongName {
+            prefix,
             path: shown,
             found: format!("{name:?}"),
         }),
         None => Err(CallerError::WrongName {
+            prefix,
             path: shown,
             found: "absent, ambiguous or not a parsable certificate".to_string(),
         }),

@@ -82,6 +82,9 @@ pub fn cleartext_env() -> Vec<(&'static str, &'static str)> {
         // `chart/ci/values.yaml` states it.
         ("LISTEN_TLS_CLIENT_AUTH", "off"),
         ("MEMORY_TLS_ENABLED", "0"),
+        // THE LEASE STORE (H3): "0" runs with no heat-db, so heat never acts.
+        // `tests/lease_store.rs` sets "1" and the other `HEAT_DB_*` knobs.
+        ("HEAT_DB_ENABLED", "0"),
         // THE SEVEN KNOBS OF THE PLAN'S KNOBS TABLE (H1), at the `values.yaml`
         // defaults the table names. `DECAY_FACTOR` has no chart default
         // (OR7 (a)); 0.988 is the estate's value.
@@ -118,6 +121,12 @@ pub struct Booted {
 impl Booted {
     /// Start the binary with exactly `vars` (and `PATH`) in its environment.
     pub fn start(vars: &[(&str, &str)]) -> Self {
+        Self::start_bin(Path::new(BIN), vars)
+    }
+
+    /// Start `bin` the same way. `tests/lease_store.rs` runs `heat-db` so: it
+    /// reads the same fixed `shared.yaml` path (stage H3).
+    pub fn start_bin(bin: &Path, vars: &[(&str, &str)]) -> Self {
         let root = fresh_root();
         // `unshare`, `mount` and `sh` are found on the caller's PATH; on some
         // hosts none of them is under /usr/bin. A rig with no PATH fails here
@@ -126,7 +135,7 @@ impl Booted {
         let mut child = Command::new("unshare")
             .args(["-rm", "sh", "-c", SCRIPT, "sh"])
             .arg(&root)
-            .arg(BIN)
+            .arg(bin)
             .env_clear()
             .env("PATH", path)
             .envs(vars.iter().copied())
@@ -214,12 +223,21 @@ impl Booted {
 
     /// Send SIGTERM, the way kubelet ends a pod.
     pub fn terminate(&mut self) {
+        self.signal("-TERM");
+    }
+
+    /// Send SIGKILL: a crash, which releases nothing.
+    pub fn kill(&mut self) {
+        self.signal("-KILL");
+    }
+
+    fn signal(&mut self, which: &str) {
         let status = Command::new("kill")
-            .args(["-TERM", &self.pid().to_string()])
+            .args([which, &self.pid().to_string()])
             .status()
             .unwrap_or_else(|e| panic!("`kill` could not be started: {e}"));
         if !status.success() {
-            self.fail(&format!("`kill -TERM` failed: {status}"));
+            self.fail(&format!("`kill {which}` failed: {status}"));
         }
     }
 
