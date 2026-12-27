@@ -1,0 +1,35 @@
+{{- /*
+heat's CLIENT LEAF, common name `heat-caller` (H4 criterion 5; ADR-1834).
+memory admits this name, and no other, on AdjustHeat and ListHeatTargets;
+heat-db admits it on every verb. heat refuses its boot on any other name.
+
+OFF BY DEFAULT. The estate's leaves are the platform chart's
+(`certificates.leaves`, P13), and a module chart needs no CRD at its default
+render (D80). Turned on, it needs cert-manager (`templates/render-checks.yaml`
+names the API) and an issuer. Its Secret is `clientCertificate.secretName`,
+apart from a platform `heat-client-tls`.
+
+One direction only: `client auth` (actions `certificate-usages`). The common
+name is a literal, not a value: which workload may write heat is the ADR's
+decision, not a deployment's.
+*/ -}}
+{{- if .Values.clientCertificate.create }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: heat-caller
+  labels:
+    app: {{ .Chart.Name }}
+spec:
+  secretName: {{ required "clientCertificate.secretName must be set whenever clientCertificate.create is" .Values.clientCertificate.secretName | quote }}
+  commonName: heat-caller
+  usages:
+    - client auth
+    - digital signature
+  privateKey:
+    rotationPolicy: Always
+  issuerRef:
+    name: {{ required "clientCertificate.issuerRef.name names the cert-manager issuer that signs heat-caller and must be set whenever clientCertificate.create is" .Values.clientCertificate.issuerRef.name | quote }}
+    kind: {{ required "clientCertificate.issuerRef.kind must be set whenever clientCertificate.create is" .Values.clientCertificate.issuerRef.kind | quote }}
+    group: cert-manager.io
+{{- end }}

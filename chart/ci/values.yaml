@@ -1,0 +1,23 @@
+# THIS CHART'S CI OVERRIDE, as task's (C-A2). `chart_values_override.py` passes
+# it as `-f` to every shared gate that lints or renders this chart offline, and
+# `scripts/tests/` renders over it. It sets every REQUIRED knob, because the
+# shipped chart carries no default for any of them.
+#
+# decay.factor: OR7 (a), schema-required with no default; 0.988 is the estate's.
+# tls.enabled, memory.tls.enabled, heatDb.tls.enabled: ADR-0845, no default.
+#   `true`, because the Secret names already ship in values.yaml.
+# tls.clientAuth: ADR-0854, no default. "off", QUOTED (a bare off is YAML false).
+# heatDb.enabled: no default. `true`, so every offline render holds the heat-db
+#   knobs the binary reads with "1".
+decay:
+  factor: 0.988
+tls:
+  enabled: true
+  clientAuth: "off"
+memory:
+  tls:
+    enabled: true
+heatDb:
+  enabled: true
+  tls:
+    enabled: true

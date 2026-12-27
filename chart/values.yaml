@@ -1,0 +1,173 @@
+# THE heat CHART (background plan, stage H4; yadgarhq/docs
+# `plans/the-background-modules.md`, sections "`heat`", "Knobs" and H4).
+#
+# heat is copied from `task`'s chart without its Service, its KEDA scaler and
+# its gRPC clients. It runs one leased decay pass a night through memory's
+# `AdjustHeat`, and it serves gRPC health and metrics only.
+#
+# TWO KINDS OF KNOB (ADR-1143 6(b)). A REQUIRED knob is schema-`required` and
+# has NO KEY in this file: `decay.factor` and the five TLS and store switches.
+# Every other knob is DEFAULT-OK: a value here, a range in
+# `values.schema.json`, and in no `required` list. The binary has no
+# compiled-in default for any of them (ADR-0569): this file is the only place a
+# default lives.
+
+# In git the image points at a moving TAG; the PUBLISHED chart pins a DIGEST,
+# rewritten by ci-release at package time (D65).
+image:
+  repository: ghcr.io/yadgarhq/heat
+  tag: latest
+
+# TWO, FIXED (plan "`heat`", Replicas). No HorizontalPodAutoscaler and no KEDA
+# ScaledObject: D68 says "jobs get no HPA". The lease makes one replica act;
+# the other waits to take over.
+replicaCount: 2
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 128Mi
+
+# THE DECAY FACTOR, `decay.factor`, one night's multiplier (OR7 (a),
+# ADR-1842). REQUIRED, with NO DEFAULT, so this file holds no `decay` key at
+# all. The estate sets 0.988; the parent chart and argocd carry it. A render
+# without it is refused naming `decay.factor`: by the template's `required`
+# when `decay` is absent, by the schema's `required` when `decay` is a block
+# with no `factor`.
+
+# THE PASS'S SCHEDULE: the UTC hour at which the lease holder starts the night's
+# pass, or the first tick after it. 0-23.
+schedule:
+  hourUtc: 2
+
+# IDS PER ENUMERATION PAGE. One page is the bounded batch (ADR-1019). 1-1000.
+batch:
+  size: 500
+
+# THE LEASE'S TIME TO LIVE, in seconds. 30-3600. `templates/render-checks.yaml`
+# holds it above two bounds the binary depends on (#1272):
+#   - memory.requestTimeoutSeconds < lease.ttlSeconds / 2, so the in-page renew
+#     happens before the lease lapses;
+#   - 20 s (the binary's TICK) + heatDb.requestTimeoutSeconds < lease.ttlSeconds,
+#     so an idle holder keeps the lease while heat-db is slow.
+lease:
+  ttlSeconds: 120
+
+# THE UPSTREAM, memory's logic tier (never memory-db: ADR-0610, ADR-0613).
+memory:
+  # A dialled host: R-c (HARD) in the knob classification, as task's
+  # `taskDb.host`. It keeps this default, and no template or schema `required`
+  # reads it (ADR-1143 decision 3).
+  host: memory
+  # memory serves on 50052. 50051 is the -db port.
+  port: 50052
+  # One AdjustHeat or enumeration call's deadline, in seconds. Bounded 14-59 by
+  # `yadgar_dial`, as task's `taskDb.requestTimeoutSeconds`.
+  requestTimeoutSeconds: 14
+  # The transport to memory. Same shape as task's `taskDb.tls`. `enabled` has no
+  # default (ADR-0845). memory admits `heat-caller` and no other caller on
+  # AdjustHeat (ADR-1834), so `clientCertSecret` names the Secret holding the
+  # heat-caller leaf. UNLIKE task, heat refuses its boot with TLS on and no
+  # leaf (H1), so `templates/render-checks.yaml` refuses an empty value with
+  # `enabled` true. The default is the Secret the platform chart issues for
+  # heat's leaf, `heat-client-tls` (P13), as `task-client-tls` is task's.
+  tls:
+    caSecret: memory-tls
+    caSecretKey: ca.crt
+    domain: ""
+    clientCertSecret: heat-client-tls
+    clientCertSecretKey: tls.crt
+    clientKeySecretKey: tls.key
+
+# THE LEASE STORE, heat-db (OR2 (a), ADR-1842; stage HD). heat-db serves on
+# 50051 and admits `heat-caller` only.
+heatDb:
+  # `enabled` has NO DEFAULT: "1" dials heat-db, "0" runs with no lease store
+  # and heat never acts. The binary reads HEAT_DB_ENABLED with no default.
+  #
+  # A dialled host: R-c (HARD), as `memory.host`.
+  host: heat-db
+  port: 50051
+  # One heat-db call's deadline, in seconds. Bounded 14-59 by `yadgar_dial`.
+  # It is also the release's budget at SIGTERM, so `terminationGracePeriodSeconds`
+  # must cover it (below).
+  requestTimeoutSeconds: 14
+  # HEAT_DB_HOLDER is not a value: the Deployment renders it from the pod name
+  # (`fieldRef: metadata.name`).
+  # The transport to heat-db: the same shape and the same leaf as `memory.tls`.
+  # With `heatDb.enabled` and `enabled` true, an empty `clientCertSecret` is
+  # refused for the same reason.
+  tls:
+    caSecret: heat-db-tls
+    caSecretKey: ca.crt
+    domain: ""
+    clientCertSecret: heat-client-tls
+    clientCertSecretKey: tls.crt
+    clientKeySecretKey: tls.key
+
+# THE CLIENT CERTIFICATE heat presents, common name `heat-caller` (P13). The
+# platform chart issues the estate's leaves (`certificates.leaves`), so this
+# Certificate is OFF by default and needs cert-manager's CRD when on (D80). It
+# exists for an install with no platform leaf for heat. Its Secret is
+# `secretName`, named apart from the platform's `heat-client-tls` so the two
+# never write one Secret. With `create` true, point
+# `memory.tls.clientCertSecret` and `heatDb.tls.clientCertSecret` at it.
+clientCertificate:
+  create: false
+  secretName: heat-caller-tls
+  issuerRef:
+    name: ""
+    kind: ClusterIssuer
+
+# WHAT THIS SERVICE SERVES: gRPC health on 50052 (LISTEN), nothing else. Same
+# shape as task's `tls`. `enabled` and `clientAuth` have no default (ADR-0845,
+# ADR-0854).
+tls:
+  certSecret: heat-tls
+  certSecretKey: tls.crt
+  keySecretKey: tls.key
+
+# THE LISTENER'S PROTOCOL LIMITS (ADR-1006), as task's chart. The ranges are
+# `yadgar-lifecycle`'s `ServerLimits`; the keepalive timeout must sit below the
+# interval, which `templates/render-checks.yaml` refuses by name.
+server:
+  limits:
+    maxConcurrentStreams: 256
+    keepaliveIntervalSeconds: 30
+    keepaliveTimeoutSeconds: 10
+    maxHeaderListBytes: 16384
+    maxConnectionAgeSeconds: 1800
+
+# Kept from task's chart for its shape. heat has no Service, so nothing routes
+# to the pod; the sleep costs 5 s of the grace period below.
+preStopSleepSeconds: 5
+
+# THE WHOLE BUDGET FOR A POD'S DEATH. heat releases the lease AFTER the drain,
+# so the release's heat-db call shares the clock:
+#   5 (preStop) + 25 (yadgar_lifecycle::DRAIN_BUDGET) + 5 (exit margin)
+#   + 14 (heatDb.requestTimeoutSeconds) = 49.
+# Shorter, and kubelet kills the pod mid-release: the 5 s takeover becomes
+# lease.ttlSeconds. `templates/render-checks.yaml` refuses a value below that sum,
+# and refuses 0 or no value (kubelet's 30 s default is too short).
+terminationGracePeriodSeconds: 49
+
+rollingUpdate:
+  maxUnavailable: 0
+  maxSurge: 1
+
+topologySpread:
+  enabled: true
+  maxSkew: 1
+  topologyKey: kubernetes.io/hostname
+  whenUnsatisfiable: ScheduleAnyway
+
+# INGRESS ONLY, AND NO gRPC CLIENTS. heat serves no gRPC verb, so `clients`
+# stays empty and a non-empty list is refused. The policy admits the metrics
+# port from `scrapeFrom.namespace`. Kubelet's health probes come from the node,
+# which a NetworkPolicy always admits. The policy has no egress rule.
+networkPolicy:
+  enabled: false
+  clients: []
+  scrapeFrom: {}

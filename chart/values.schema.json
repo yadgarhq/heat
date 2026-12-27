@@ -1,0 +1,230 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "yadgar/heat",
+  "$comment": "Closed blocks, as task's chart (ADR-0847, ADR-0850). Each heat knob of the plan's Knobs table carries its type and range here (ADR-1143 6(b)): out of range fails the render naming the key. `decay.factor` is the one REQUIRED heat knob: listed in `decay`'s `required`, with no key in values.yaml (OR7 (a)). The five switches `tls.enabled`, `tls.clientAuth`, `memory.tls.enabled`, `heatDb.enabled` and `heatDb.tls.enabled` are required with no default (ADR-0845, ADR-0854). `server.limits` carries ranges but no `required` list, so its defaults are DEFAULT-OK. `tls.clientAuth` stays an untyped leaf: render-checks.yaml owns its three values (a bare off is YAML false). `terminationGracePeriodSeconds` and `preStopSleepSeconds` are typed integers; render-checks.yaml holds the grace period above the drain and the release. `global` is an open map (ADR-0850); `resources` and `rollingUpdate` are open maps written back whole.",
+  "properties": {
+    "image": {
+      "properties": {
+        "repository": {},
+        "tag": {},
+        "digest": {}
+      },
+      "additionalProperties": false
+    },
+    "replicaCount": {
+      "type": "integer",
+      "minimum": 2
+    },
+    "resources": {},
+    "decay": {
+      "properties": {
+        "factor": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": ["factor"]
+    },
+    "schedule": {
+      "properties": {
+        "hourUtc": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 23
+        }
+      },
+      "additionalProperties": false
+    },
+    "batch": {
+      "properties": {
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        }
+      },
+      "additionalProperties": false
+    },
+    "lease": {
+      "properties": {
+        "ttlSeconds": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 3600
+        }
+      },
+      "additionalProperties": false
+    },
+    "memory": {
+      "properties": {
+        "host": {},
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "requestTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 14,
+          "maximum": 59
+        },
+        "tls": {
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "caSecret": {},
+            "caSecretKey": {},
+            "domain": {},
+            "clientCertSecret": {},
+            "clientCertSecretKey": {},
+            "clientKeySecretKey": {}
+          },
+          "additionalProperties": false,
+          "required": ["enabled"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "heatDb": {
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "host": {},
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "requestTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 14,
+          "maximum": 59
+        },
+        "tls": {
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "caSecret": {},
+            "caSecretKey": {},
+            "domain": {},
+            "clientCertSecret": {},
+            "clientCertSecretKey": {},
+            "clientKeySecretKey": {}
+          },
+          "additionalProperties": false,
+          "required": ["enabled"]
+        }
+      },
+      "additionalProperties": false,
+      "required": ["enabled"]
+    },
+    "clientCertificate": {
+      "properties": {
+        "create": {
+          "type": "boolean"
+        },
+        "secretName": {},
+        "issuerRef": {
+          "properties": {
+            "name": {},
+            "kind": {}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "tls": {
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "certSecret": {},
+        "certSecretKey": {},
+        "keySecretKey": {},
+        "clientAuth": {},
+        "clientCaSecret": {},
+        "clientCaSecretKey": {}
+      },
+      "additionalProperties": false,
+      "required": ["enabled", "clientAuth"]
+    },
+    "server": {
+      "properties": {
+        "limits": {
+          "properties": {
+            "maxConcurrentStreams": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000
+            },
+            "keepaliveIntervalSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            },
+            "keepaliveTimeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 600
+            },
+            "maxHeaderListBytes": {
+              "type": "integer",
+              "minimum": 1024,
+              "maximum": 1048576
+            },
+            "maxConnectionAgeSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "preStopSleepSeconds": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 999999
+    },
+    "terminationGracePeriodSeconds": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 999999
+    },
+    "rollingUpdate": {},
+    "topologySpread": {
+      "properties": {
+        "enabled": {},
+        "maxSkew": {},
+        "topologyKey": {},
+        "whenUnsatisfiable": {}
+      },
+      "additionalProperties": false
+    },
+    "networkPolicy": {
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "clients": {},
+        "scrapeFrom": {
+          "properties": {
+            "namespace": {}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "global": {}
+  },
+  "additionalProperties": false
+}
