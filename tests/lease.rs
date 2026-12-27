@@ -75,7 +75,7 @@ async fn an_unreachable_lease_store_sends_nothing() {
     lease.unreachable();
     let mut a = Replica::new(&stub, lease.replica("a"), clock, 500).await;
 
-    assert_eq!(a.job.tick().await, Tick::NotHolder);
+    assert_eq!(a.job.tick().await, Tick::StoreDown);
     assert!(stub.calls().is_empty() && stub.lists().is_empty());
     let snap = a.snapshot();
     assert!(snap.has(HELD, &[]), "the gauge is set");
