@@ -115,3 +115,4 @@ repos:
       # `observe-coverage` hook enforces. See the PR body for the
       # measurement.
       - id: no-test-skips
+      - id: boot-reads-watched
