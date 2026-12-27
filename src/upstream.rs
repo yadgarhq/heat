@@ -378,6 +378,7 @@ pub fn check_caller(tls: &UpstreamTls) -> Result<(), CallerError> {
         return Ok(());
     };
     let shown = path.display().to_string();
+    // ADR-0523-WATCHED: UpstreamTls
     let bytes = std::fs::read(path).map_err(|source| CallerError::Unreadable {
         path: shown.clone(),
         source,
