@@ -122,6 +122,60 @@ async fn run_backs_off_while_the_lease_store_does_not_answer() {
     assert_eq!(lease.attempts(), 5, "attempts at 0, 2, 6, 14 and 30 s");
 }
 
+/// #1284: the rate-limited warn in `run` carries the store's error text, so an
+/// operator sees the cause (TLS, DNS, refused, timeout) at the default level.
+#[tokio::test]
+async fn the_store_down_warn_carries_the_store_error_text() {
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Sink(Arc<Mutex<Vec<u8>>>);
+    impl io::Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Sink {
+        type Writer = Sink;
+        fn make_writer(&'a self) -> Sink {
+            self.clone()
+        }
+    }
+
+    let sink = Sink::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(sink.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let stub = Stub::start(10).await;
+    let clock = TestClock::on_d_at(3);
+    let lease = LeaseStore::new(clock.clone());
+    lease.unreachable();
+    let a = Replica::new(&stub, lease.replica("a"), clock, 500).await;
+
+    tokio::time::pause();
+    let ran = tokio::time::timeout(Duration::from_secs(3), a.job.run()).await;
+    assert!(ran.is_err(), "run never returns");
+
+    let out = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+    let warn = out
+        .lines()
+        .find(|l| l.contains("the lease store did not answer; no pass this tick"))
+        .unwrap_or_else(|| panic!("no store-down warn in: {out}"));
+    assert!(
+        warn.contains("the double is unreachable"),
+        "the warn names the cause: {warn}"
+    );
+}
+
 /// #1272 item 4, THROUGH `Job::run`: a healthy heat-db that answers "another
 /// replica holds the lease" keeps the 2 s cadence, so a takeover stays fast:
 /// 31 s of `run` make attempts at 0, 2, ... 30 s: 16.

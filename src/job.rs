@@ -126,6 +126,9 @@ pub struct Job<L, C> {
     settings: Settings,
     metrics: Metrics,
     last_done: Option<UtcDate>,
+    /// The text of the last `LeaseError` from `try_acquire`, `None` once the
+    /// store answers. The rate-limited warn in `run` carries it (#1284).
+    last_store_error: Option<String>,
 }
 
 impl<L: Lease, C: Clock> Job<L, C> {
@@ -139,6 +142,7 @@ impl<L: Lease, C: Clock> Job<L, C> {
             settings,
             metrics,
             last_done: None,
+            last_store_error: None,
         }
     }
 
@@ -170,6 +174,7 @@ impl<L: Lease, C: Clock> Job<L, C> {
             let pause = pacer.after(tick);
             if pause.warn {
                 tracing::warn!(
+                    error = self.last_store_error.as_deref().unwrap_or("unknown"),
                     retry_in_seconds = pause.delay.as_secs(),
                     "the lease store did not answer; no pass this tick"
                 );
@@ -181,10 +186,15 @@ impl<L: Lease, C: Clock> Job<L, C> {
     /// One tick: take or keep the lease, and run the pass if it is due.
     pub async fn tick(&mut self) -> Tick {
         let held = match self.lease.try_acquire(self.settings.lease_ttl).await {
-            Ok(held) => held,
+            Ok(held) => {
+                self.last_store_error = None;
+                held
+            }
             Err(e) => {
-                // The loop logs the warn, rate-limited (`pacing`).
+                // The loop logs the warn, rate-limited (`pacing`), with this
+                // text (#1284).
                 tracing::debug!(error = %e, "the lease store did not answer");
+                self.last_store_error = Some(e.to_string());
                 self.metrics.lease_held(false);
                 return Tick::StoreDown;
             }
