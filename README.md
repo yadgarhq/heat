@@ -24,14 +24,20 @@ yet.
   `heat-caller` to `memory`. A leaf with another common name, or no leaf,
   refuses the boot (ADR-1834).
 - **No store.** heat has no `sqlx` and no `yadgar-store`. Its lease store is
-  `heat-db`, reached through a client in H3.
+  `heat-db`, reached through its gRPC client (H3).
+- **The lease (H3).** `HEAT_DB_ENABLED` is "1" or "0", with no default. With
+  "1", heat reads `HEAT_DB_HOST`, `HEAT_DB_PORT`, `HEAT_DB_HOLDER` (the pod
+  name, 1 to 128 bytes), `HEAT_DB_REQUEST_TIMEOUT_SECONDS` and the
+  `HEAT_DB_TLS_*` knobs, and presents the `heat-caller` leaf to `heat-db`. With
+  "0", heat never acts. On SIGTERM heat releases the lease. The chart side of
+  these knobs is H4.
 
 The stages in `plans/the-background-modules.md` in `yadgarhq/docs` build the
 rest:
 
 - H0: the `memoryapi` client (proto use). Done.
 - H1: the skeleton: boot, knobs and gRPC health (yaadgaar #1040). This stage.
-- H2: the job. H3: the lease store. H4: the chart and its knobs.
+- H2: the job. H3: the lease store client. H4: the chart and its knobs.
 
 Hooks that need a chart or a boot read are not in `.pre-commit-config.yaml`
 yet. Its header comment names them and the stage that brings each one back.

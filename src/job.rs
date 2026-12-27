@@ -11,8 +11,10 @@
 //! sends one `AdjustHeat` per id: `decay` = `DECAY_FACTOR`, `delta` 0, the
 //! `Scope` the page returned for that id, and the key
 //! `heat:<id>:<UTC date YYYY-MM-DD>`. The date is read once, when the pass
-//! starts. It renews the lease before each page after the first, and stops
-//! when a renew fails. Each call is one hop with the deadline
+//! starts. It renews the lease before each page after the first, and inside
+//! a page once half of `LEASE_SECONDS` has passed since the last renew
+//! (#1269 item 1, decided in H3: a page of slow calls must not outlast the
+//! lease). It stops when a renew fails. Each call is one hop with the deadline
 //! `MEMORY_REQUEST_TIMEOUT_SECONDS` (ADR-1019): sent as `grpc-timeout`, and
 //! enforced here as well.
 //!
@@ -32,7 +34,7 @@
 //! **NO LOG LINE OR SPAN FIELD CARRIES AN ID** (#1247). A status message can
 //! echo an id, so a status is logged by its code alone.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tonic::transport::Channel;
 use tonic::{Code, Status};
@@ -142,7 +144,10 @@ impl<L: Lease, C: Clock> Job<L, C> {
         self.last_done
     }
 
-    /// Tick every [`schedule::TICK`], for ever: the binary's loop.
+    /// Tick for ever: the binary's loop. The holder waits [`schedule::TICK`]
+    /// between ticks; a replica that does not hold the lease waits only
+    /// [`schedule::ACQUIRE_RETRY`], so it takes a released or lapsed lease
+    /// within seconds (stage H3).
     ///
     /// **THE HANDLES ARE REGISTERED AGAIN BEFORE EACH TICK**, against the
     /// global recorder. The binary installs its exporter after it spawns this
@@ -151,12 +156,17 @@ impl<L: Lease, C: Clock> Job<L, C> {
     /// tick costs nothing at one tick in 20 s. The tests call [`Job::tick`]
     /// and keep their own recorder's handles.
     pub async fn run(mut self) {
-        let mut interval = tokio::time::interval(schedule::TICK);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            interval.tick().await;
             self.metrics = Metrics::register();
-            self.tick().await;
+            // After a pass that ended `ok`, the last renew can be up to half
+            // of `LEASE_SECONDS` and one call old, so the next tick, which
+            // extends the lease, comes soon too. A failed pass keeps `TICK`,
+            // so it is not retried any faster (#1269 item 2).
+            let pause = match self.tick().await {
+                Tick::NotHolder | Tick::Ran(Outcome::Ok) => schedule::ACQUIRE_RETRY,
+                Tick::NotDue | Tick::Ran(_) => schedule::TICK,
+            };
+            tokio::time::sleep(pause).await;
         }
     }
 
@@ -200,13 +210,18 @@ impl<L: Lease, C: Clock> Job<L, C> {
     async fn pass(&mut self, date: UtcDate) -> Result<(), Stop> {
         let mut page_token = String::new();
         let mut first = true;
+        // The tick that started this pass has just taken or extended the lease.
+        let mut renewed_at = self.clock.now();
         loop {
-            if !first && !self.renewed().await {
-                return Err(Stop::LeaseLost);
+            if !first {
+                self.keep(&mut renewed_at).await?;
             }
             first = false;
             let page = self.page(&page_token).await?;
             for target in page.targets {
+                if self.half_ttl_since(renewed_at) {
+                    self.keep(&mut renewed_at).await?;
+                }
                 self.adjust(target, date).await?;
             }
             if page.next_page_token.is_empty() {
@@ -214,6 +229,25 @@ impl<L: Lease, C: Clock> Job<L, C> {
             }
             page_token = page.next_page_token;
         }
+    }
+
+    /// Whether half of `LEASE_SECONDS` has passed since `renewed_at`.
+    fn half_ttl_since(&self, renewed_at: SystemTime) -> bool {
+        let since = self
+            .clock
+            .now()
+            .duration_since(renewed_at)
+            .unwrap_or_default();
+        since >= self.settings.lease_ttl / 2
+    }
+
+    /// Renew the lease, or stop the pass as `lease_lost`.
+    async fn keep(&self, renewed_at: &mut SystemTime) -> Result<(), Stop> {
+        if !self.renewed().await {
+            return Err(Stop::LeaseLost);
+        }
+        *renewed_at = self.clock.now();
+        Ok(())
     }
 
     async fn renewed(&self) -> bool {

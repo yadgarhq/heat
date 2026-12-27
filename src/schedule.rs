@@ -23,6 +23,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// that ticks renews its lease before the lease lapses.
 pub const TICK: Duration = Duration::from_secs(20);
 
+/// How soon a replica that does NOT hold the lease tries again (stage H3).
+/// Not a knob either. The H3 criteria give the other replica 5 s to take a
+/// released lease, and `LEASE_SECONDS` + 5 s to take a lapsed one; at [`TICK`]
+/// it could wait 20 s. A try is one `AcquireLease` row statement in heat-db.
+/// The holder keeps [`TICK`], so a failing pass is not retried any faster.
+pub const ACQUIRE_RETRY: Duration = Duration::from_secs(2);
+
 const SECONDS_PER_DAY: u64 = 86_400;
 
 /// The time source of the job and of the lease double.

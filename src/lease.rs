@@ -10,13 +10,17 @@
 //! renews within `LEASE_SECONDS`. An implementation knows its own holder
 //! identity; the trait does not pass one.
 //!
-//! Until H3, the binary uses [`Unconfigured`], which never acquires. heat then
-//! reports `yadgar_heat_lease_held` 0 and sends no call: with two replicas
-//! and no shared store, a lease that each replica granted itself would make
-//! both act.
+//! Stage H3 adds [`db::HeatDbLease`], the `heat-db` client. The binary uses it
+//! when `HEAT_DB_ENABLED` is "1". With "0" it uses [`Unconfigured`], which
+//! never acquires. heat then reports `yadgar_heat_lease_held` 0 and sends no
+//! call: with two replicas and no shared store, a lease that each replica
+//! granted itself would make both act.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
+
+pub mod db;
 
 /// The lease store could not answer.
 #[derive(Debug, thiserror::Error)]
@@ -37,8 +41,25 @@ pub trait Lease: Send + Sync + 'static {
     fn release(&self) -> impl Future<Output = Result<(), LeaseError>> + Send;
 }
 
-/// The lease of a binary with no lease store yet (before H3): it never
-/// acquires, so no pass runs.
+/// A shared lease is the same lease. The binary keeps one handle and gives the
+/// job another, so that it can release the lease on SIGTERM after the job has
+/// stopped (stage H3).
+impl<L: Lease> Lease for Arc<L> {
+    fn try_acquire(&self, ttl: Duration) -> impl Future<Output = Result<bool, LeaseError>> + Send {
+        (**self).try_acquire(ttl)
+    }
+
+    fn renew(&self, ttl: Duration) -> impl Future<Output = Result<bool, LeaseError>> + Send {
+        (**self).renew(ttl)
+    }
+
+    fn release(&self) -> impl Future<Output = Result<(), LeaseError>> + Send {
+        (**self).release()
+    }
+}
+
+/// The lease of a binary with no lease store (`HEAT_DB_ENABLED` "0"): it
+/// never acquires, so no pass runs.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Unconfigured;
 

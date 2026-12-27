@@ -1,7 +1,8 @@
 //! Stage H0 of `plans/the-background-modules.md` (yadgarhq/docs): heat's proto
-//! use. heat is a client of `yadgar.memoryapi.v1.MemoryService` and of no
-//! other service, and it never reaches memory's store tier (ADR-0610,
-//! ADR-0613).
+//! use. heat is a client of `yadgar.memoryapi.v1.MemoryService`, and it never
+//! reaches memory's store tier (ADR-0610, ADR-0613). Stage H3 adds the one
+//! other service heat calls, its own lease store
+//! `yadgar.heatdb.v1.HeatDbService` (OR2 (a)).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -50,10 +51,17 @@ fn generated() -> Vec<(PathBuf, String)> {
 }
 
 #[test]
-fn proto_paths_lists_exactly_memoryapi_and_common() {
+fn proto_paths_lists_exactly_memoryapi_common_and_heatdb() {
     let mut got = entries("PROTO_PATHS");
     got.sort();
-    assert_eq!(got, vec!["yadgar/common/v1", "yadgar/memoryapi/v1"]);
+    assert_eq!(
+        got,
+        vec![
+            "yadgar/common/v1",
+            "yadgar/heatdb/v1",
+            "yadgar/memoryapi/v1"
+        ]
+    );
 }
 
 #[test]
@@ -89,9 +97,15 @@ fn build_generates_the_memory_service_client_and_no_server() {
             .any(|(_, t)| t.contains("pub struct MemoryServiceClient")),
         "no MemoryServiceClient was generated"
     );
+    assert!(
+        all.iter()
+            .any(|(_, t)| t.contains("pub struct HeatDbServiceClient")),
+        "no HeatDbServiceClient was generated (H3)"
+    );
     for (path, text) in &all {
         for name in [
             "memory_service_server",
+            "heat_db_service_server",
             "_server {",
             "MemoryDbServiceClient",
         ] {
@@ -109,5 +123,20 @@ fn the_client_has_adjust_heat_and_list_heat_targets() {
         let _ = client
             .list_heat_targets(ListHeatTargetsRequest::default())
             .await;
+    }
+}
+
+/// Compiles only if the generated heat-db client has the three lease verbs
+/// (stage HD, `heatdb/v1`).
+#[test]
+fn the_heat_db_client_has_the_three_lease_verbs() {
+    use yadgar_heat::heatdb_api::heat_db_service_client::HeatDbServiceClient;
+    use yadgar_heat::messages::yadgar::heatdb::v1::{
+        AcquireLeaseRequest, ReleaseLeaseRequest, RenewLeaseRequest,
+    };
+    async fn _calls(mut client: HeatDbServiceClient<tonic::transport::Channel>) {
+        let _ = client.acquire_lease(AcquireLeaseRequest::default()).await;
+        let _ = client.renew_lease(RenewLeaseRequest::default()).await;
+        let _ = client.release_lease(ReleaseLeaseRequest::default()).await;
     }
 }

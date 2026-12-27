@@ -2,8 +2,9 @@
 // protos come from proto/, vendored at the tag in PROTO_VERSION (D70), so this
 // build reaches no network and needs no credentials.
 //
-// TWO PASSES, so that the one service heat calls is the only service with
-// generated code (stage H0, plans/the-background-modules.md in yadgarhq/docs).
+// TWO PASSES, so that the two services heat calls are the only services with
+// generated code (stage H0 and stage H3, plans/the-background-modules.md in
+// yadgarhq/docs): memory's `MemoryService` and heat-db's `HeatDbService`.
 //
 // `memoryapi.proto` imports `memory.proto`, and that file also declares
 // memory's store service. prost-build generates code for every file in the
@@ -13,8 +14,8 @@
 //
 //   1. all four vendored files are compiled for their MESSAGES only (no client,
 //      no server), and protoc's descriptor set is kept;
-//   2. a descriptor set that holds `memoryapi.proto` alone is compiled for a
-//      CLIENT only. Every message it names points at the pass-1 module tree
+//   2. a descriptor set that holds `memoryapi.proto` and `heatdb.proto` alone
+//      is compiled for a CLIENT only. Every message it names points at the pass-1 module tree
 //      through `extern_path`, so pass 2 emits the client and nothing else.
 //
 // The package names below appear only to say where the pass-1 messages live.
@@ -41,15 +42,20 @@ fn well_known_include() -> Option<String> {
 }
 
 /// The vendored files, in dependency order.
-const PROTOS: [&str; 4] = [
+const PROTOS: [&str; 5] = [
     "proto/yadgar/common/v1/common.proto",
     "proto/yadgar/tag/v1/tag.proto",
     "proto/yadgar/memory/v1/memory.proto",
     "proto/yadgar/memoryapi/v1/memoryapi.proto",
+    // heat's lease store (stage H3). It imports only the well-known types.
+    "proto/yadgar/heatdb/v1/heatdb.proto",
 ];
 
-/// The one file pass 2 compiles, as protoc names it in the descriptor set.
-const CLIENT_FILE: &str = "yadgar/memoryapi/v1/memoryapi.proto";
+/// The two files pass 2 compiles, as protoc names them in the descriptor set.
+const CLIENT_FILES: [&str; 2] = [
+    "yadgar/memoryapi/v1/memoryapi.proto",
+    "yadgar/heatdb/v1/heatdb.proto",
+];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=proto");
@@ -71,12 +77,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .include_file("messages.rs")
         .compile_protos(&PROTOS, &includes[..])?;
 
-    // Pass 2: the client of `MemoryService`, no server, no message. It writes
-    // into its own directory, so the file names of the two passes never meet.
+    // Pass 2: the clients of `MemoryService` and `HeatDbService`, no server,
+    // no message. It writes into its own directory, so the file names of the
+    // two passes never meet.
     let mut fds = prost_types::FileDescriptorSet::decode(std::fs::read(&fds_path)?.as_slice())?;
-    fds.file.retain(|f| f.name() == CLIENT_FILE);
-    if fds.file.len() != 1 {
-        return Err(format!("{CLIENT_FILE} is not in the descriptor set").into());
+    fds.file.retain(|f| CLIENT_FILES.contains(&f.name()));
+    if fds.file.len() != CLIENT_FILES.len() {
+        return Err(format!("{CLIENT_FILES:?} are not all in the descriptor set").into());
     }
     let client_dir = out.join("client");
     std::fs::create_dir_all(&client_dir)?;
@@ -91,6 +98,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ".yadgar.memoryapi.v1",
             "crate::messages::yadgar::memoryapi::v1",
         )
+        .extern_path(".yadgar.heatdb.v1", "crate::messages::yadgar::heatdb::v1")
         .compile_fds(fds)?;
     Ok(())
 }
