@@ -1,7 +1,8 @@
 //! `heat`: the nightly memory heat decay (ADR-1720, ADR-1722).
 //!
 //! Stage H1 of `plans/the-background-modules.md` (yaadgaar #1040): the boot,
-//! the knobs and the gRPC health service. The pass is H2, the lease store H3.
+//! the knobs and the gRPC health service. Stage H2 (yaadgaar #1042) spawns the
+//! job beside the server; the lease store is H3.
 //!
 //! **THE ORDER OF BOOT.** Every read happens before anything listens, so a
 //! misconfigured deployment refuses its boot, naming the knob, and never opens
@@ -20,8 +21,11 @@
 //! a missing or wrong certificate, so those refuse the boot. A `memory` that
 //! has not appeared yet is transient, so it does not (D69).
 
+use yadgar_heat::job::{Job, Settings};
+use yadgar_heat::metrics::Metrics;
+use yadgar_heat::schedule::SystemClock;
 use yadgar_heat::upstream::{self, UpstreamTls, MEMORY};
-use yadgar_heat::{knobs, rotate, serve};
+use yadgar_heat::{knobs, lease, rotate, serve};
 
 /// Boot steps that would not fit here: logging, and serving until drained.
 mod boot;
@@ -82,7 +86,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let server = serve::builder(tls.as_ref(), &limits).map_err(|e| refusal(&e))?;
 
     // THE PLAN'S KNOBS TABLE (H1). Each refusal names the variable and the
-    // chart value. H2 and H3 use the values; H1 reads and checks them.
+    // chart value. The job (H2) uses them; H3 adds the lease store.
     let knobs = knobs::from_env().map_err(|e| e.to_string())?;
 
     // REQUIRED, NO DEFAULT (ADR-0845). With TLS on, heat presents the
@@ -123,7 +127,24 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         "heat's channel to memory is built"
     );
 
-    boot::serve_until_drained(server, tls, channel, watch_inputs, schedule).await
+    // THE JOB (H2), on its own task beside the server. It holds the
+    // `Unconfigured` lease until H3 builds the `heat-db` client: it never
+    // acquires, so `yadgar_heat_lease_held` reads 0 and no call is sent. Two
+    // replicas that each granted themselves a lease would both act. The task
+    // ends with the process; a pass cut off mid-page replays on the next
+    // holder's run (the per-night keys).
+    let job = Job::new(
+        channel.clone(),
+        lease::Unconfigured,
+        SystemClock,
+        Settings::new(&knobs, request_timeout),
+        Metrics::register(),
+    );
+    let job = tokio::spawn(job.run());
+
+    let served = boot::serve_until_drained(server, tls, channel, watch_inputs, schedule).await;
+    job.abort();
+    served
 }
 
 #[cfg(test)]

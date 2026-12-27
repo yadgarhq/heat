@@ -9,12 +9,20 @@
 //! `yadgar-store` in this crate's dependency tree: heat reaches memories only
 //! through `memory`'s logic tier. Its lease store is `heat-db`, reached
 //! through a client in H3.
+//!
+//! Stage H2 adds the job: [`job`] runs the leased nightly `AdjustHeat` pass,
+//! [`lease`] is the `Lease` trait it is written against, [`schedule`] decides
+//! when a pass is due, and [`metrics`] holds its counters and gauges.
 
 #![forbid(unsafe_code)]
 
 pub mod health;
+pub mod job;
 pub mod knobs;
+pub mod lease;
+pub mod metrics;
 pub mod rotate;
+pub mod schedule;
 pub mod serve;
 pub mod upstream;
 
