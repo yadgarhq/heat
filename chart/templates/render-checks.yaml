@@ -39,6 +39,20 @@ bare off is YAML false, which this refuses by name.
 {{- end }}
 
 {{- /*
+A CLIENT LEAF ON EVERY TLS DIAL (H1). heat refuses its boot when an upstream's
+TLS is on and no client certificate is named: memory and heat-db admit
+`heat-caller` and nothing else, no leaf included (ADR-1834), so a heat with no
+leaf could do nothing. The chart refuses the same values at render, so the
+mistake is a render error and not a crash loop.
+*/ -}}
+{{- if and .Values.memory.tls.enabled (not .Values.memory.tls.clientCertSecret) }}
+{{- fail "heat: memory.tls.enabled is true but memory.tls.clientCertSecret names no Secret. heat refuses to boot with TLS on and no client leaf, because memory admits only heat-caller (ADR-1834). Name the Secret holding the heat-caller leaf (the platform issues heat-client-tls)." }}
+{{- end }}
+{{- if and .Values.heatDb.enabled .Values.heatDb.tls.enabled (not .Values.heatDb.tls.clientCertSecret) }}
+{{- fail "heat: heatDb.tls.enabled is true but heatDb.tls.clientCertSecret names no Secret. heat refuses to boot with TLS on and no client leaf, because heat-db admits only heat-caller. Name the Secret holding the heat-caller leaf (the platform issues heat-client-tls)." }}
+{{- end }}
+
+{{- /*
 THE KEEPALIVE TIMEOUT SITS BELOW THE INTERVAL (ADR-1006), as task's chart.
 */ -}}
 {{- if ge (int64 .Values.server.limits.keepaliveTimeoutSeconds) (int64 .Values.server.limits.keepaliveIntervalSeconds) }}

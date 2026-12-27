@@ -245,8 +245,6 @@ def test_the_deployment_sets_each_transport_key() -> None:
         "--set",
         "tls.clientCaSecretKey=ca.crt",
         "--set",
-        "memory.tls.clientCertSecret=heat-caller-tls",
-        "--set",
         "memory.tls.domain=memory.yadgar",
     )
     names = env(docs)
@@ -306,6 +304,34 @@ def test_values_yaml_holds_no_key_for_a_required_knob() -> None:
     assert "enabled" not in values["memory"]["tls"]
     assert "enabled" not in values["heatDb"]
     assert "enabled" not in values["heatDb"]["tls"]
+
+
+def test_each_tls_dial_presents_a_client_leaf_by_default() -> None:
+    # heat refuses its boot with an upstream's TLS on and no client leaf (H1),
+    # so the default render must name one for each upstream.
+    names = env(render())
+    for prefix in ["MEMORY", "HEAT_DB"]:
+        assert f"{prefix}_TLS_CLIENT_CERT_FILE" in names, prefix
+        assert f"{prefix}_TLS_CLIENT_KEY_FILE" in names, prefix
+
+
+@pytest.mark.parametrize("key", ["memory.tls.clientCertSecret", "heatDb.tls.clientCertSecret"])
+def test_tls_on_with_no_client_leaf_is_refused(key: str) -> None:
+    stderr = refused("--set", f"{key}=")
+    assert key in stderr, stderr
+
+
+def test_no_client_leaf_is_fine_with_tls_off() -> None:
+    render(
+        "--set",
+        "memory.tls.enabled=false",
+        "--set",
+        "memory.tls.clientCertSecret=",
+        "--set",
+        "heatDb.tls.enabled=false",
+        "--set",
+        "heatDb.tls.clientCertSecret=",
+    )
 
 
 # Criterion 4: one PodDisruptionBudget, maxUnavailable 1, no minAvailable.
@@ -378,10 +404,7 @@ def test_the_chart_s_clients_list_is_empty_and_stays_empty() -> None:
 
 
 def test_the_heat_db_knobs_render_when_enabled() -> None:
-    docs = render(
-        "--set",
-        "heatDb.tls.clientCertSecret=heat-caller-tls",
-    )
+    docs = render()
     assert value(docs, "HEAT_DB_ENABLED") == "1"
     assert value(docs, "HEAT_DB_HOST") == "heat-db"
     assert value(docs, "HEAT_DB_PORT") == "50051"

@@ -69,12 +69,15 @@ memory:
   # The transport to memory. Same shape as task's `taskDb.tls`. `enabled` has no
   # default (ADR-0845). memory admits `heat-caller` and no other caller on
   # AdjustHeat (ADR-1834), so `clientCertSecret` names the Secret holding the
-  # heat-caller leaf; heat refuses its boot on any other common name.
+  # heat-caller leaf. UNLIKE task, heat refuses its boot with TLS on and no
+  # leaf (H1), so `templates/render-checks.yaml` refuses an empty value with
+  # `enabled` true. The default is the Secret the platform chart issues for
+  # heat's leaf, `heat-client-tls` (P13), as `task-client-tls` is task's.
   tls:
     caSecret: memory-tls
     caSecretKey: ca.crt
     domain: ""
-    clientCertSecret: ""
+    clientCertSecret: heat-client-tls
     clientCertSecretKey: tls.crt
     clientKeySecretKey: tls.key
 
@@ -93,11 +96,14 @@ heatDb:
   requestTimeoutSeconds: 14
   # HEAT_DB_HOLDER is not a value: the Deployment renders it from the pod name
   # (`fieldRef: metadata.name`).
+  # The transport to heat-db: the same shape and the same leaf as `memory.tls`.
+  # With `heatDb.enabled` and `enabled` true, an empty `clientCertSecret` is
+  # refused for the same reason.
   tls:
     caSecret: heat-db-tls
     caSecretKey: ca.crt
     domain: ""
-    clientCertSecret: ""
+    clientCertSecret: heat-client-tls
     clientCertSecretKey: tls.crt
     clientKeySecretKey: tls.key
 
@@ -105,9 +111,9 @@ heatDb:
 # platform chart issues the estate's leaves (`certificates.leaves`), so this
 # Certificate is OFF by default and needs cert-manager's CRD when on (D80). It
 # exists for an install with no platform leaf for heat. Its Secret is
-# `secretName`, named apart from a platform `heat-client-tls` so the two never
-# write one Secret. Point `memory.tls.clientCertSecret` and
-# `heatDb.tls.clientCertSecret` at whichever Secret the install uses.
+# `secretName`, named apart from the platform's `heat-client-tls` so the two
+# never write one Secret. With `create` true, point
+# `memory.tls.clientCertSecret` and `heatDb.tls.clientCertSecret` at it.
 clientCertificate:
   create: false
   secretName: heat-caller-tls
