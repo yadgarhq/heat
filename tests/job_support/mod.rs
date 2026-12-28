@@ -14,7 +14,8 @@
 pub mod lease;
 pub mod memory;
 
-use std::sync::{Arc, Mutex};
+use std::io::Write;
+use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
@@ -159,4 +160,54 @@ impl Snap {
             (k.name() == name && got == want).then_some((key.kind(), value))
         })
     }
+}
+
+/// A `MakeWriter` that keeps every line a capturing subscriber writes.
+#[derive(Clone, Default)]
+pub struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Captured {
+    /// Everything written so far.
+    pub fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).expect("the log is utf-8")
+    }
+}
+
+impl Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
+    type Writer = Self;
+    fn make_writer(&'a self) -> Self {
+        self.clone()
+    }
+}
+
+/// Make `subscriber` this thread's default for as long as the guard lives.
+///
+/// THE FLAKE THIS GUARDS AGAINST (yaadgar 1316, iam-db#233). `tracing-core`
+/// caches a callsite's interest at its FIRST hit, and with exactly one
+/// dispatcher alive it asks only the hitting thread's own default. A test
+/// thread with no capture that hits a callsite first caches "never" for the
+/// process, and a capture another test thread has live sees no event. So a
+/// second, process-wide dispatcher is registered BEFORE the scoped one: the
+/// interest is then asked of every dispatcher. Losing the race to a global
+/// someone else set is as good, since that one is registered too.
+pub fn capture_with(subscriber: impl Into<tracing::Dispatch>) -> tracing::subscriber::DefaultGuard {
+    static BASELINE: Once = Once::new();
+    BASELINE.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_writer(std::io::sink)
+                .finish(),
+        );
+    });
+    tracing::dispatcher::set_default(&subscriber.into())
 }

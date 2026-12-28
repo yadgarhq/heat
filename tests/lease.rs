@@ -6,7 +6,7 @@ mod job_support;
 
 use std::time::Duration;
 
-use job_support::{settings, LeaseStore, Replica, Stub, TestClock};
+use job_support::{capture_with, settings, Captured, LeaseStore, Replica, Stub, TestClock};
 use yadgar_heat::job::Tick;
 use yadgar_heat::metrics::Outcome;
 
@@ -126,34 +126,13 @@ async fn run_backs_off_while_the_lease_store_does_not_answer() {
 /// operator sees the cause (TLS, DNS, refused, timeout) at the default level.
 #[tokio::test]
 async fn the_store_down_warn_carries_the_store_error_text() {
-    use std::io;
-    use std::sync::{Arc, Mutex};
-
-    #[derive(Clone, Default)]
-    struct Sink(Arc<Mutex<Vec<u8>>>);
-    impl io::Write for Sink {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Sink {
-        type Writer = Sink;
-        fn make_writer(&'a self) -> Sink {
-            self.clone()
-        }
-    }
-
-    let sink = Sink::default();
+    let sink = Captured::default();
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::WARN)
         .with_ansi(false)
         .with_writer(sink.clone())
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let _guard = capture_with(subscriber);
 
     let stub = Stub::start(10).await;
     let clock = TestClock::on_d_at(3);
@@ -165,7 +144,7 @@ async fn the_store_down_warn_carries_the_store_error_text() {
     let ran = tokio::time::timeout(Duration::from_secs(3), a.job.run()).await;
     assert!(ran.is_err(), "run never returns");
 
-    let out = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+    let out = sink.text();
     let warn = out
         .lines()
         .find(|l| l.contains("the lease store did not answer; no pass this tick"))
@@ -195,4 +174,32 @@ async fn run_keeps_the_fast_cadence_while_another_replica_holds_the_lease() {
     assert!(ran.is_err(), "run never returns");
     assert_eq!(lease.attempts() - before, 16, "attempts every 2 s");
     assert_eq!(lease.holder().as_deref(), Some("b"));
+}
+
+/// An event whose callsite a thread with NO subscriber hits first.
+fn probe_event() {
+    tracing::warn!("a probe whose callsite a bare thread hits first");
+}
+
+/// Pins `capture_with` (yaadgar 1316). A bare thread hits the callsite and is
+/// joined, then the capturing thread emits. Without the process-wide baseline
+/// dispatcher the bare thread caches "never" and the capture sees no line. It
+/// fails only when run alone, so run it with `--exact`: another live capture in
+/// the same binary would mask it.
+#[test]
+fn a_capture_sees_an_event_whose_callsite_a_bare_thread_hit_first() {
+    let sink = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(sink.clone())
+        .finish();
+    let _guard = capture_with(subscriber);
+    std::thread::spawn(probe_event).join().expect("bare thread");
+    probe_event();
+    assert_eq!(
+        sink.text().matches("a probe whose callsite").count(),
+        1,
+        "the capture must see the event: {:?}",
+        sink.text()
+    );
 }

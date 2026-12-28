@@ -5,13 +5,11 @@
 mod job_support;
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use job_support::memory::{id, scope};
-use job_support::{LeaseStore, Replica, Stub, TestClock, D, FACTOR};
+use job_support::{capture_with, Captured, LeaseStore, Replica, Stub, TestClock, D, FACTOR};
 use yadgar_heat::job::Tick;
 use yadgar_heat::metrics::Outcome;
 use yadgar_heat::schedule::{unix_seconds, Clock};
@@ -103,27 +101,6 @@ async fn a_seeded_memory_is_never_named() {
     assert_eq!(stub.row(s), Some(before), "s is unchanged");
 }
 
-/// A `MakeWriter` that keeps every line the subscriber writes.
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Captured {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
-    type Writer = Self;
-    fn make_writer(&'a self) -> Self {
-        self.clone()
-    }
-}
-
 /// Criterion 12: the metrics of a pass of 2,500 calls; and no log line or
 /// span field carries an id (#1247), with a refusal, a NOT_FOUND and an
 /// UNAVAILABLE whose messages name an id.
@@ -142,7 +119,8 @@ fn a_pass_counts_its_calls_and_logs_no_id() {
         .build()
         .unwrap();
 
-    tracing::subscriber::with_default(subscriber, || {
+    let guard = capture_with(subscriber);
+    {
         rt.block_on(async {
             let stub = Stub::start(2_500).await;
             let clock = TestClock::on_d_at(3);
@@ -180,9 +158,10 @@ fn a_pass_counts_its_calls_and_logs_no_id() {
             let unavailable = Tick::Ran(Outcome::Unavailable);
             assert_eq!(a.job.tick().await, unavailable);
         });
-    });
+    }
+    drop(guard);
 
-    let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    let text = captured.text();
     assert!(!text.is_empty(), "the pass logs something to capture");
     assert!(
         !text.contains("yadgar:memory:"),
