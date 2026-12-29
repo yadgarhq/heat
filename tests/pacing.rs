@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use yadgar_heat::job::Tick;
 use yadgar_heat::metrics::Outcome;
-use yadgar_heat::pacing::Pacer;
+use yadgar_heat::pacing::{Backoff, Pacer, MAX_BACKOFF};
 use yadgar_heat::schedule::{ACQUIRE_RETRY, TICK};
 
 fn secs(n: u64) -> Duration {
@@ -90,4 +90,37 @@ fn no_warn_without_a_store_error_and_a_new_outage_warns_again() {
     assert!(!pacer.after(Tick::NotHolder).warn);
     assert!(!pacer.after(Tick::NotDue).warn);
     assert!(pacer.after(Tick::StoreDown).warn);
+}
+
+/// #1269 item 2, ADR-1872: 20, 40, 80 ... s, then one hour for ever.
+#[test]
+fn consecutive_failed_passes_double_the_wait_up_to_one_hour() {
+    let mut backoff = Backoff::new();
+    let waits: Vec<Duration> = (0..12).map(|_| backoff.failed()).collect();
+    let expect: Vec<Duration> = [
+        20, 40, 80, 160, 320, 640, 1_280, 2_560, 3_600, 3_600, 3_600, 3_600,
+    ]
+    .map(secs)
+    .into();
+    assert_eq!(waits, expect);
+    assert_eq!(MAX_BACKOFF, secs(3_600));
+}
+
+/// An ok pass starts the sequence over at TICK.
+#[test]
+fn an_ok_pass_resets_the_wait_to_tick() {
+    let mut backoff = Backoff::new();
+    assert!(!backoff.reset(), "nothing was running");
+    for _ in 0..5 {
+        backoff.failed();
+    }
+    assert!(backoff.reset(), "it was running");
+    assert_eq!(backoff.failed(), TICK);
+    assert_eq!(backoff.failed(), secs(40));
+}
+
+/// A tick that waits out a backoff keeps the holder's cadence: TICK.
+#[test]
+fn a_backing_off_holder_still_ticks_every_tick() {
+    assert_eq!(Pacer::new().after(Tick::BackingOff).delay, TICK);
 }

@@ -47,8 +47,8 @@ use crate::messages::yadgar::memoryapi::v1::{
     AdjustHeatRequest, HeatTarget, ListHeatTargetsRequest, ListHeatTargetsResponse,
 };
 use crate::metrics::{Metrics, Outcome, Skip};
-use crate::pacing::Pacer;
-use crate::schedule::{self, unix_seconds, Clock, UtcDate};
+use crate::pacing::{Backoff, Pacer};
+use crate::schedule::{self, unix_seconds, Clock, UtcDate, TICK};
 
 /// The knobs the pass uses, read and checked at boot (H1).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,6 +87,9 @@ pub enum Tick {
     StoreDown,
     /// This replica holds the lease and no pass is due.
     NotDue,
+    /// This replica holds the lease, a pass is due, and the wait after the
+    /// last failed pass has not passed (#1269 item 2, ADR-1872).
+    BackingOff,
     /// This replica ran a pass, which ended so.
     Ran(Outcome),
 }
@@ -126,6 +129,10 @@ pub struct Job<L, C> {
     settings: Settings,
     metrics: Metrics,
     last_done: Option<UtcDate>,
+    /// The wait after consecutive `unavailable` passes (ADR-1872).
+    backoff: Backoff,
+    /// No pass starts before this time; `None` when no wait runs.
+    retry_at: Option<SystemTime>,
     /// The text of the last `LeaseError` from `try_acquire`, `None` once the
     /// store answers. The rate-limited warn in `run` carries it (#1284).
     last_store_error: Option<String>,
@@ -142,6 +149,8 @@ impl<L: Lease, C: Clock> Job<L, C> {
             settings,
             metrics,
             last_done: None,
+            backoff: Backoff::new(),
+            retry_at: None,
             last_store_error: None,
         }
     }
@@ -169,7 +178,7 @@ impl<L: Lease, C: Clock> Job<L, C> {
             self.metrics = Metrics::register();
             // The pacer holds the cadence rules (see `pacing`): after a pass
             // that ended `ok` the next tick comes soon, a failed pass keeps
-            // `TICK` (#1269 item 2), and a failing store backs off (#1272).
+            // `TICK` and `tick` holds the pass back (#1269 item 2), and a failing store backs off (#1272).
             let tick = self.tick().await;
             let pause = pacer.after(tick);
             if pause.warn {
@@ -207,10 +216,15 @@ impl<L: Lease, C: Clock> Job<L, C> {
         let Some(date) = schedule::due(now, self.settings.schedule_hour_utc, self.last_done) else {
             return Tick::NotDue;
         };
+        // The lease was kept above; only the pass waits (ADR-1872).
+        if self.retry_at.is_some_and(|at| now < at) {
+            return Tick::BackingOff;
+        }
         let outcome = match self.pass(date).await {
             Ok(()) => {
                 self.last_done = Some(date);
                 self.metrics.succeeded_at(unix_seconds(self.clock.now()));
+                self.pass_ok();
                 Outcome::Ok
             }
             Err(stop) => {
@@ -218,12 +232,39 @@ impl<L: Lease, C: Clock> Job<L, C> {
                     self.metrics.lease_held(false);
                 }
                 log_stop(&stop);
+                if matches!(stop, Stop::Unavailable(_)) {
+                    self.pass_failed();
+                }
                 stop.outcome()
             }
         };
         self.metrics.pass(outcome);
         tracing::info!(outcome = outcome.label(), %date, "the heat pass ended");
         Tick::Ran(outcome)
+    }
+
+    /// A pass ended `unavailable`: the next pass waits twice as long as the
+    /// last wait, from [`TICK`] up to one hour (ADR-1872).
+    fn pass_failed(&mut self) {
+        let wait = self.backoff.failed();
+        self.retry_at = Some(self.clock.now() + wait);
+        self.metrics.backoff(wait);
+        tracing::warn!(
+            backoff_seconds = wait.as_secs(),
+            "the heat pass failed; the next pass waits"
+        );
+    }
+
+    /// A pass ended `ok`: the wait starts over at [`TICK`].
+    fn pass_ok(&mut self) {
+        self.retry_at = None;
+        if self.backoff.reset() {
+            self.metrics.backoff(TICK);
+            tracing::info!(
+                backoff_seconds = TICK.as_secs(),
+                "the heat pass ended ok; the wait is back to one tick"
+            );
+        }
     }
 
     /// The pass for `date`: every page, every id.
@@ -337,7 +378,7 @@ fn log_stop(stop: &Stop) {
     match stop {
         Stop::Unavailable(code) => tracing::warn!(
             code = ?code,
-            "the heat pass stopped: memory is unavailable; the next tick runs it again"
+            "the heat pass stopped: memory is unavailable; the next pass waits (ADR-1872)"
         ),
         Stop::Misconfigured(code) => tracing::error!(
             code = ?code,
