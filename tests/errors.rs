@@ -47,7 +47,9 @@ async fn a_refusal_and_a_gone_id_are_counted_and_the_pass_goes_on() {
 async fn unavailable_stops_the_pass_and_the_next_tick_starts_again() {
     let stub = Stub::start(30).await;
     stub.behave(|b| b.fail_nth = Some((10, Code::Unavailable)));
-    let mut a = replica(&stub).await;
+    let clock = TestClock::on_d_at(3);
+    let lease = LeaseStore::new(clock.clone());
+    let mut a = Replica::new(&stub, lease.replica("a"), clock.clone(), 10).await;
 
     assert_eq!(a.job.tick().await, Tick::Ran(Outcome::Unavailable));
     assert_eq!(stub.calls().len(), 10, "no 11th call");
@@ -55,6 +57,8 @@ async fn unavailable_stops_the_pass_and_the_next_tick_starts_again() {
     assert_eq!(snap.get(PASSES, &[("outcome", "unavailable")]), 1.0);
     assert_eq!(a.job.last_done(), None);
 
+    // The first wait is one TICK (ADR-1872): the tick 20 s later reruns it.
+    clock.advance(Duration::from_secs(20));
     assert_eq!(a.job.tick().await, Tick::Ran(Outcome::Ok));
     let lists = stub.lists();
     assert_eq!(lists[1].page_token, "", "the rerun reads the first page");

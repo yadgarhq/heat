@@ -75,6 +75,7 @@ pub struct Metrics {
     gone: Counter,
     last_success: Gauge,
     lease_held: Gauge,
+    backoff: Gauge,
 }
 
 impl Metrics {
@@ -88,6 +89,7 @@ impl Metrics {
             gone: counter!("yadgar_heat_skipped_total", "reason" => Skip::Gone.label()),
             last_success: gauge!("yadgar_heat_last_success_timestamp_seconds"),
             lease_held: gauge!("yadgar_heat_lease_held"),
+            backoff: gauge!("yadgar_heat_backoff_seconds"),
         }
     }
 
@@ -120,5 +122,11 @@ impl Metrics {
     /// Whether this replica holds the lease, as 1 or 0.
     pub fn lease_held(&self, held: bool) {
         self.lease_held.set(if held { 1.0 } else { 0.0 });
+    }
+
+    /// The wait before the next pass after failed passes, in seconds; TICK
+    /// once a pass ended `ok` (#1269 item 2, ADR-1872).
+    pub fn backoff(&self, wait: std::time::Duration) {
+        self.backoff.set(wait.as_secs_f64());
     }
 }

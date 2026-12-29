@@ -13,6 +13,11 @@
 //! **THE WARN IS RATE-LIMITED.** The pacer says to log when the delay has
 //! changed since the last warn, or when one [`TICK`] of waiting has passed.
 //!
+//! **A FAILED PASS BACKS OFF** ([`Backoff`], #1269 item 2, ADR-1872). After a
+//! pass that ended `unavailable`, the next pass waits [`TICK`], then 40 s,
+//! 80 s ... up to [`MAX_BACKOFF`] (one hour). An `ok` pass resets it. The
+//! holder still ticks every [`TICK`] while it waits, so it renews its lease.
+//!
 //! The pacer holds no clock and does not sleep: it takes a [`Tick`] and
 //! returns the [`Pause`], so a test needs no sleep.
 
@@ -21,6 +26,40 @@ use std::time::Duration;
 use crate::job::Tick;
 use crate::metrics::Outcome;
 use crate::schedule::{ACQUIRE_RETRY, TICK};
+
+/// The longest wait between two passes after failed passes: one hour.
+pub const MAX_BACKOFF: Duration = Duration::from_secs(3_600);
+
+/// The wait before the next pass, after consecutive failed passes.
+///
+/// It starts at [`TICK`], doubles after each failed pass, and stops at
+/// [`MAX_BACKOFF`]. It lives in the process and starts over on a restart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Backoff {
+    /// The wait set by the last failed pass, `None` while no pass has failed.
+    current: Option<Duration>,
+}
+
+impl Backoff {
+    /// A backoff with no failed pass.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A pass failed: the wait before the next pass.
+    pub fn failed(&mut self) -> Duration {
+        let next = self
+            .current
+            .map_or(TICK, |last| (last * 2).min(MAX_BACKOFF));
+        self.current = Some(next);
+        next
+    }
+
+    /// A pass ended `ok`. Returns whether the backoff was running.
+    pub fn reset(&mut self) -> bool {
+        self.current.take().is_some()
+    }
+}
 
 /// What the loop does after a tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
