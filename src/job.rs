@@ -129,7 +129,8 @@ pub struct Job<L, C> {
     settings: Settings,
     metrics: Metrics,
     last_done: Option<UtcDate>,
-    /// The wait after consecutive `unavailable` passes (ADR-1872).
+    /// The wait after consecutive `unavailable` or `misconfigured` passes
+    /// (ADR-1872, ADR-1876).
     backoff: Backoff,
     /// No pass starts before this time; `None` when no wait runs.
     retry_at: Option<SystemTime>,
@@ -232,7 +233,7 @@ impl<L: Lease, C: Clock> Job<L, C> {
                     self.metrics.lease_held(false);
                 }
                 log_stop(&stop);
-                if matches!(stop, Stop::Unavailable(_)) {
+                if matches!(stop, Stop::Unavailable(_) | Stop::Misconfigured(_)) {
                     self.pass_failed();
                 }
                 stop.outcome()
@@ -243,8 +244,9 @@ impl<L: Lease, C: Clock> Job<L, C> {
         Tick::Ran(outcome)
     }
 
-    /// A pass ended `unavailable`: the next pass waits twice as long as the
-    /// last wait, from [`TICK`] up to one hour (ADR-1872).
+    /// A pass ended `unavailable` or `misconfigured`: the next pass waits twice
+    /// as long as the last wait, from [`TICK`] up to one hour (ADR-1872,
+    /// ADR-1876). A `lease_lost` pass does not come here and keeps the tick.
     fn pass_failed(&mut self) {
         let wait = self.backoff.failed();
         self.retry_at = Some(self.clock.now() + wait);
