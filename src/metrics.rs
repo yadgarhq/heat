@@ -124,8 +124,9 @@ impl Metrics {
         self.lease_held.set(if held { 1.0 } else { 0.0 });
     }
 
-    /// The wait before the next pass after failed passes, in seconds; TICK
-    /// once a pass ended `ok` (#1269 item 2, ADR-1872).
+    /// The wait before the next pass after `unavailable` or `misconfigured`
+    /// passes, in seconds; TICK once a pass ended `ok` (#1269 item 2,
+    /// ADR-1872, ADR-1876). A `lease_lost` pass leaves it unchanged.
     pub fn backoff(&self, wait: std::time::Duration) {
         self.backoff.set(wait.as_secs_f64());
     }

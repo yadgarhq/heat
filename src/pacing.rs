@@ -13,9 +13,10 @@
 //! **THE WARN IS RATE-LIMITED.** The pacer says to log when the delay has
 //! changed since the last warn, or when one [`TICK`] of waiting has passed.
 //!
-//! **A FAILED PASS BACKS OFF** ([`Backoff`], #1269 item 2, ADR-1872). After a
-//! pass that ended `unavailable`, the next pass waits [`TICK`], then 40 s,
-//! 80 s ... up to [`MAX_BACKOFF`] (one hour). An `ok` pass resets it. The
+//! **A FAILED PASS BACKS OFF** ([`Backoff`], #1269 item 2, ADR-1872,
+//! ADR-1876). After a pass that ended `unavailable` or `misconfigured`, the
+//! next pass waits [`TICK`], then 40 s, 80 s ... up to [`MAX_BACKOFF`] (one
+//! hour). A `lease_lost` pass does not back off. An `ok` pass resets it. The
 //! holder still ticks every [`TICK`] while it waits, so it renews its lease.
 //!
 //! The pacer holds no clock and does not sleep: it takes a [`Tick`] and
