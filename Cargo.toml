@@ -38,13 +38,13 @@ tonic-reflection = { version = "0.14", default-features = false, features = [
 # The listener's transport and client-certificate verification, the
 # exit-on-change rotation watcher (ADR-0523), the SIGTERM drain and its budget.
 # Pinned by a published tag (ADR-0526).
-yadgar-lifecycle = { git = "https://github.com/yadgarhq/lifecycle.git", tag = "v0.5.3", features = [
+yadgar-lifecycle = { git = "https://github.com/yadgarhq/lifecycle.git", tag = "v0.5.4", features = [
   "serve-tls",
 ] }
 # The balanced, lazily dialled channel to `memory` (D23, ADR-0532) and the
 # request-timeout bound (ADR-0925 Q-C1).
-yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.2" }
-yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.2", features = ["grpc"] }
+yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.3" }
+yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.4", features = ["grpc"] }
 tokio = { version = "1", features = [
   "macros",
   "net",
