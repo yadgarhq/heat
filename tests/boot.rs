@@ -14,7 +14,7 @@ mod support;
 
 use std::os::unix::process::ExitStatusExt;
 
-use support::{cleartext_env, describe, run_to_exit, Booted, MARGIN};
+use support::{cleartext_env, describe, run_to_exit, run_to_exit_with_document, Booted, MARGIN};
 use yadgar_heat::knobs::{self, Knobs};
 use yadgar_lifecycle::DRAIN_BUDGET;
 
@@ -261,5 +261,30 @@ fn sigterm_exits_zero_within_the_drain_budget() {
         started.elapsed() <= DRAIN_BUDGET,
         "the exit took {:?}, beyond the drain budget {DRAIN_BUDGET:?}",
         started.elapsed()
+    );
+}
+
+/// yaadgaar #1486 (ADR-0591): the rotation schedule's refusal keeps its cause
+/// out of `Display` (it is the `source`), so the binary must walk the chain. A
+/// poll interval of `60s` is refused naming the knob AND the parse reason,
+/// which prints exactly once.
+#[test]
+fn an_unparsable_rotation_interval_prints_its_parse_reason_once() {
+    let (status, stderr) = run_to_exit_with_document(
+        &cleartext_env(),
+        "tlsRotation:\n  pollSeconds: 60s\n  splayMaxSeconds: 300\n",
+    );
+    assert!(
+        !status.success(),
+        "a refused boot must exit non-zero: {stderr}"
+    );
+    assert!(
+        stderr.contains("pollSeconds"),
+        "the knob is not named: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("invalid digit found in string").count(),
+        1,
+        "the parse reason must print exactly once: {stderr}"
     );
 }

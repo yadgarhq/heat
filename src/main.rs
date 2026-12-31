@@ -136,7 +136,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         heat_db_tls.as_ref(),
         &config,
     );
-    let schedule = config.schedule().map_err(|e| e.to_string())?;
+    let schedule = config.schedule().map_err(|e| refusal(&e))?;
 
     let channel = upstream::connect(
         knobs.memory_host(),
