@@ -52,7 +52,7 @@ repos:
   # v1.32.0 (C-A3 pre-pin parent gate, a ci-pr.yaml change) and v1.33.x (trivy
   # renders what it scans; D80 skips CRD schemas).
   - repo: https://github.com/yadgarhq/actions
-    rev: v1.102.1
+    rev: v1.109.0
     hooks:
       - id: gitleaks
       - id: prettier
@@ -109,6 +109,7 @@ repos:
       - id: no-test-skips
       - id: chart-baseline
       - id: chart-network-policy
+      - id: chart-required-defaults
 
   # LOCAL: the chart's render suite, scripts/tests/test_chart.py. Same entry and
   # pins as yadgarhq/task. It needs helm on PATH and fails without it
